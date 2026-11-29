@@ -34,6 +34,7 @@ The documentation is split by topic; every page starts with the question it answ
 | [docs/specificity.md](docs/specificity.md) | Is a set of regulators more closely linked than other regulators? Targets (`regulon_specificity`) and activities (`activity_specificity`), across networks and cohorts | `regulon_specificity`, `specificity_across_networks`, `activity_specificity`, `activity_specificity_across_cohorts` |
 | [docs/covariates.md](docs/covariates.md) | Gene list scores per sample, registry of background variables (ABSOLUTE purity, ESTIMATE import) | `score_genesets`, `load_covariates`, `add_covariates`, `read_estimate` |
 | [docs/lincs.md](docs/lincs.md) | Regulator activity in LINCS L1000 perturbation signatures (OE, XPR, CP): own perturbation, regulators changed by a gene, genes that change a regulator, compounds | `LincsLibrary`, `LincsNetworks`, `tf_response`, `perturbation_targets`, `perturbed_by`, `tf_in_compounds` |
+| [docs/depmap.md](docs/depmap.md) | DepMap / PRISM cell-line data: expression, CRISPR gene effect, copy number, mutations, signatures, subtypes and drug response (PRISM primary and secondary screen) | `DepMap`, `match_lincs_models`, `read_prism_primary`, `read_prism_secondary`, `PrismData` |
 | [docs/clustering.md](docs/clustering.md) | Clustering samples by protein activity | `pyrea.cluster` |
 
 ## Layout
@@ -60,6 +61,8 @@ The documentation is split by topic; every page starts with the question it answ
 | `pyrea.covariates` | `score_genesets` (gene lists scored per sample with aREA, needs R), registry of background variables (`available_covariates`, `load_covariates`, `add_covariates`, `remove_covariates`; bundled: ABSOLUTE purity / ploidy), `resolve_covariates` |
 | `pyrea.area_numpy` | `area_nes`, `metaviper`, `compact_regulons` -- aREA and metaVIPER in numpy (no R; tested to equal `viper`), for matrices too large for the R round trip |
 | `pyrea.lincs` | `LincsLibrary`, `LincsNetworks`, `tf_response`, `perturbation_targets`, `perturbed_by`, `tf_in_compounds`, `compound_set_enrichment` -- regulator activity in LINCS L1000 OE / XPR / CP signatures (HDF5 read on demand; networks integrated like metaVIPER) |
+| `pyrea.depmap` | `DepMap`, `match_lincs_models` -- DepMap release files by `ModelID`: expression, CRISPR gene effect, copy number, mutations, signatures, subtypes, models |
+| `pyrea.prism` | `read_prism_primary`, `read_prism_secondary`, `PrismData` -- PRISM Repurposing drug response, cell lines x compounds (compound id = LINCS `pert_id`) |
 | `pyrea.estimate` | `read_estimate`, `import_estimate` -- loader for ESTIMATE stromal / immune scores downloaded per disease (not bundled; into your own registry) |
 | `pyrea.genelists` | `GeneListCollection` (named gene lists with provenance, export to xlsx / csv / gmt), `gene_set_enrichment` (over-representation; bundled collections by name), `available_genesets` |
 | `pyrea.concordance` | `activity_vs_expression` -- is an effect seen in the activity but not (or oppositely) in the expression? |
