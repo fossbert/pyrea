@@ -35,6 +35,20 @@ aREA NES (identical to `viper`, see `pyrea.area_nes`) of every network, integrat
 expression relative to the other cell lines **of the matrix** (`signature="mad"`): decide with the selection of the cell lines against which cohort activity is measured
 (all lines: pan-line; one lineage: within-lineage). The result goes directly into `pr.activity_specificity` etc.; lineage as covariate: `pd.get_dummies(lineage)`.
 
+## Genomic features and activity: `activity_associations`
+
+```python
+F = pd.concat([(dm.mutations() > 0).astype(float).add_suffix("_damaging"), dm.subtypes().astype(float)], axis=1)      # samples x features, binary or continuous
+cov = pd.get_dummies(lineage).astype(float).join(burden)                                                                # lineage dummies + further covariates
+res = pr.activity_associations(act.loc[["ZCCHC24", "ZEB1"]], F, covariates=cov, min_n=10)                              # long table, sorted by p per regulator
+```
+
+A linear model `activity ~ feature + covariates` per feature (many at once, Frisch-Waugh-Lovell). `beta` is in SD of the activity (binary feature: mutated minus wild type;
+continuous feature: slope of ranks on ranks, a partial Spearman coefficient), with `se`, `t`, `p` and `q` (Benjamini-Hochberg per regulator and kind). A binary feature needs
+`min_n` samples with and without; missing feature values drop a sample from that feature only. **Always adjust for the lineage**, and for mutation-rich cell lines
+(microsatellite instable, hypermutated) add `MSIScore` and the log mutation count: otherwise hundreds of passenger genes of MSI lines (ACVR2A, RPL22, ARID1A, KMT2B/C, ...) come out as hits.
+Genome-wide copy number gives thousands of hits (chromosome arms move together): use it for chosen loci, not as a scan.
+
 ## Drug response: PRISM Repurposing (`read_prism_primary`, `read_prism_secondary`)
 
 ```python
