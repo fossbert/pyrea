@@ -47,6 +47,8 @@ A linear model `activity ~ feature + covariates` per feature (many at once, Fris
 continuous feature: slope of ranks on ranks, a partial Spearman coefficient), with `se`, `t`, `p` and `q` (Benjamini-Hochberg per regulator and kind). A binary feature needs
 `min_n` samples with and without; missing feature values drop a sample from that feature only. **Always adjust for the lineage**, and for mutation-rich cell lines
 (microsatellite instable, hypermutated) add `MSIScore` and the log mutation count: otherwise hundreds of passenger genes of MSI lines (ACVR2A, RPL22, ARID1A, KMT2B/C, ...) come out as hits.
+Dependencies (`dm.gene_effect()`, continuous: partial Spearman) use the same function; adjust for the lineage and the screen properties (`dm.confounders()`: library, growth pattern, `ScreenNNMD`).
+Negative `beta`: higher activity, more dependent on the gene. Run the scan on `gene_effect(corrected=False)` too: the corrected file is cleaned of confounding principal components.
 Genome-wide copy number gives thousands of hits (chromosome arms move together): use it for chosen loci, not as a scan.
 
 ## Drug response: PRISM Repurposing (`read_prism_primary`, `read_prism_secondary`)
