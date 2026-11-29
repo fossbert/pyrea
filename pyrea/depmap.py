@@ -16,7 +16,7 @@ from typing import Iterable, Optional, Sequence, Union
 import numpy as np
 import pandas as pd
 
-__all__ = ["DepMap", "match_lincs_models"]
+__all__ = ["DepMap", "match_lincs_models", "cell_line_activity"]
 
 _SUFFIX = re.compile(r" \((\d+)\)$")
 _FILES = {
@@ -224,3 +224,72 @@ def match_lincs_models(cellinfo: "pd.DataFrame | str | Path", models: "pd.DataFr
                 out[r["cell_iname"]] = key[norm(n)]
                 break
     return pd.Series(out, name="ModelID", dtype=object)
+
+
+def cell_line_activity(expression: pd.DataFrame, networks, regulators: Optional[Sequence[str]] = None, use: Optional[Sequence[str]] = None,
+                       mvws: float = 1.0, signature: str = "mad", block: int = 400, per_network: bool = False) -> pd.DataFrame:
+    """Regulator activity (aREA / VIPER NES) of every cell line, integrated over several networks like metaVIPER (:func:`pyrea.metaviper`).
+
+    Parameters
+    ----------
+    expression : DataFrame, genes x cell lines (``DepMap.expression().T``)
+        The signature of a gene is its expression relative to the other cell lines **of this matrix**: select the cell lines first (all of them, or one
+        lineage) to decide against which cohort activity is measured.
+    networks : :class:`pyrea.LincsNetworks`
+        Built on the genes of the expression matrix: ``pr.LincsNetworks(list(expression.index), {name: path, ...}, cache_dir=...)`` (the class only needs a
+        list of gene symbols; the networks are cut to these genes and to regulators with ``minsize`` targets).
+    regulators : sequence of str, optional
+        Only these regulators.
+    use : sequence of str, optional
+        Names of the networks to integrate (default: all).
+    mvws : float
+        Weight exponent of metaVIPER (``w = |NES| ** mvws``).
+    signature : {"mad", "none"}
+        ``"mad"``: per gene ``(x - median) / MAD`` across the cell lines (VIPER's default; a constant gene gets 0). ``"none"``: the matrix is used as given.
+    block : int
+        Cell lines per block (memory).
+    per_network : bool
+        Return a dict network -> DataFrame instead of the integrated one.
+
+    Returns
+    -------
+    DataFrame regulators x cell lines (NaN where no network has the regulator).
+    """
+    from .area_numpy import metaviper, rank_transform, _nes_of
+    genes = list(networks.genes)
+    if not set(genes) <= set(expression.index):
+        raise ValueError("The networks were built on genes that are not all in the expression matrix; build them with list(expression.index)")
+    X = expression.reindex(genes).to_numpy(dtype=np.float64)
+    if not np.isfinite(X).all():
+        raise ValueError("The expression matrix must not contain missing values")
+    if signature == "mad":
+        med = np.median(X, axis=1, keepdims=True)
+        mad = 1.4826 * np.median(np.abs(X - med), axis=1, keepdims=True)
+        sd = X.std(axis=1, keepdims=True)
+        scale = np.where(mad > 0, mad, sd)
+        X = np.where(scale > 0, (X - med) / np.where(scale > 0, scale, 1.0), 0.0)
+    elif signature != "none":
+        raise ValueError("signature must be 'mad' or 'none'")
+    use = list(networks.names) if use is None else list(use)
+    sel = {n: {r: v for r, v in networks.regs[n].items() if regulators is None or r in set(map(str, regulators))} for n in use}
+    regs = list(dict.fromkeys(r for n in use for r in sel[n]))
+    if not regs:
+        raise ValueError("None of the regulators has a usable regulon in the networks")
+    pos = {r: i for i, r in enumerate(regs)}
+    n_s = X.shape[1]
+    out = np.full((len(regs), n_s), np.nan)
+    per = {n: np.full((len(regs), n_s), np.nan) for n in use} if per_network else None
+    for a in range(0, n_s, block):
+        t1, t2 = rank_transform(X[:, a:a + block])
+        arr = np.full((len(use), len(regs), t1.shape[1]), np.nan)
+        for k, n in enumerate(use):
+            for r, comp in sel[n].items():
+                arr[k, pos[r], :] = _nes_of(t1, t2, *comp)
+        out[:, a:a + block] = metaviper(arr, mvws=mvws)
+        if per_network:
+            for k, n in enumerate(use):
+                per[n][:, a:a + block] = arr[k]
+    cols = list(expression.columns)
+    if per_network:
+        return {n: pd.DataFrame(v, index=regs, columns=cols) for n, v in per.items()}
+    return pd.DataFrame(out, index=regs, columns=cols)

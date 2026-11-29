@@ -375,6 +375,7 @@ class LincsNetworks:
         if not items or len({n for n, _ in items}) != len(items):
             raise ValueError("Give networks with unique names (dict name -> path or DataFrame)")
         self.minsize, self.regs, rows = int(minsize), {}, []
+        self.genes = genes                                         # the rows (gene order) the positions of the regulons refer to
         ghash = hashlib.sha1("|".join(genes).encode()).hexdigest()[:12]
         for name, item in items:
             f = None

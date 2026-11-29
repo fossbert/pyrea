@@ -64,3 +64,35 @@ def test_match_lincs_models(folder):
     ci = pd.DataFrame({"cell_iname": ["A1", "B-2", "X9", "HEKX"], "cell_alias": [np.nan, np.nan, np.nan, "D4|other"], "cellosaurus_id": [np.nan] * 4})
     m = pr.match_lincs_models(ci, dm)
     assert m.to_dict() == {"A1": "ACH-1", "B-2": "ACH-2", "HEKX": "ACH-4"}
+
+
+def _toy_regulons(rng, genes):
+    rows = []
+    for net, regs in (("A", ["R1", "R2"]), ("B", ["R1", "R3"])):
+        for r in regs:
+            t = rng.choice(genes, 30, replace=False)
+            rows.append(pd.DataFrame({"source": r, "target": t, "mor": np.where(rng.random(30) < 0.3, -1.0, 1.0), "likelihood": rng.uniform(0.5, 1, 30), "net": net}))
+    d = pd.concat(rows)
+    return {n: g.drop(columns="net") for n, g in d.groupby("net")}
+
+
+def test_cell_line_activity_equals_area_and_metaviper():
+    rng = np.random.default_rng(3)
+    genes = [f"G{i}" for i in range(300)]
+    ex = pd.DataFrame(rng.normal(size=(300, 40)), index=genes, columns=[f"ACH-{i}" for i in range(40)])
+    regs = _toy_regulons(rng, genes)
+    nets = pr.LincsNetworks(genes, regs, minsize=25)
+    act = pr.cell_line_activity(ex, nets, block=16)                                          # several blocks
+    med = ex.median(axis=1)
+    mad = 1.4826 * (ex.sub(med, axis=0)).abs().median(axis=1)
+    sig = ex.sub(med, axis=0).div(mad, axis=0)
+    per = {n: pr.area_nes(sig, r, minsize=25) for n, r in regs.items()}
+    want = pr.metaviper(per)
+    assert set(act.index) == {"R1", "R2", "R3"} and list(act.columns) == list(ex.columns)
+    assert np.allclose(act.loc[want.index, want.columns], want, atol=1e-8)
+    assert np.allclose(pr.cell_line_activity(ex, nets, use=["A"]).loc["R2"], per["A"].loc["R2"])
+    assert set(pr.cell_line_activity(ex, nets, per_network=True)) == {"A", "B"}
+    with pytest.raises(ValueError, match="signature"):
+        pr.cell_line_activity(ex, nets, signature="x")
+    with pytest.raises(ValueError, match="not all in"):
+        pr.cell_line_activity(ex.iloc[:100], nets)

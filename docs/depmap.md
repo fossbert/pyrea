@@ -22,6 +22,19 @@ Every table is reduced to the **default entry of each model** (`IsDefaultEntryFo
 The gene effect is Chronos corrected for copy number and scaled (0 = non-essential, -1 = median of common essentials); the file is also cleaned of confounding
 principal components, which can dampen real lineage signal: compare with `corrected=False`. 1 214 of 2 554 models have expression, gene effect, copy number and mutations.
 
+## Regulator activity of the cell lines: `cell_line_activity`
+
+```python
+expr = dm.expression().T                                                      # genes x cell lines
+nets = pr.LincsNetworks(list(expr.index), net_paths, minsize=25, cache_dir="results/depmap_networks")   # the networks cut to the DepMap genes
+act = pr.cell_line_activity(expr, nets)                                       # regulators x cell lines, ~1 min for 2 130 lines and 23 networks
+act_lineage = pr.cell_line_activity(expr[dm.select_models(lineage="stomach").intersection(expr.columns)], nets)   # relative to one lineage
+```
+
+aREA NES (identical to `viper`, see `pyrea.area_nes`) of every network, integrated like metaVIPER (`mvws`, `use=` for a subset of the networks). The signature of a gene is its
+expression relative to the other cell lines **of the matrix** (`signature="mad"`): decide with the selection of the cell lines against which cohort activity is measured
+(all lines: pan-line; one lineage: within-lineage). The result goes directly into `pr.activity_specificity` etc.; lineage as covariate: `pd.get_dummies(lineage)`.
+
 ## Drug response: PRISM Repurposing (`read_prism_primary`, `read_prism_secondary`)
 
 ```python

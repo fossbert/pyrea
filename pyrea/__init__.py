@@ -28,7 +28,7 @@ from .lincs import (LincsLibrary, LincsNetworks, RankedEffects, TfResponse, tf_r
                     perturbation_specificity, tf_in_compounds, compound_set_enrichment, DEFAULT_LINEAGE_MAP, effect_concordance, EffectConcordance)
 from .estimate import read_estimate, import_estimate, ESTIMATE_COHORTS
 from .prism import PrismData, read_prism_primary, read_prism_secondary
-from .depmap import DepMap, match_lincs_models
+from .depmap import DepMap, match_lincs_models, cell_line_activity
 from .activity_specificity_multi import activity_specificity_across_cohorts, MultiActivity, tcga_sample_id
 from .genelists import GeneListCollection, gene_set_enrichment, available_genesets
 from .regulon_activity import split_activity, ActivitySplit
