@@ -161,3 +161,17 @@ r.random               # the random regulator pairs (rho, activity_rho)
 Spearman correlation of the effects of both regulators over all perturbed genes (`kind="xpr"`/`"oe"`) or compounds (`"cp"`, with `lineage=` / `times=`), compared with `n_random` random pairs of other
 regulators of the same networks. Regulators of one network respond alike for trivial reasons (shared targets, shared baseline activity), so `p_random` is lenient; `p_matched` compares only with the random pairs
 whose activity correlation over the signatures is closest to that of the pair (`n_matched`). A concordance that beats these pairs is evidence for shared upstream control.
+
+## Speed: many regulators, one pass (`scan_regulators`, `n_jobs`)
+
+`perturbed_by` / `tf_in_compounds` read and rank every signature once **per regulator**: for XPR (130 000 signatures) a pass takes ~8 minutes, the activity of ten regulators
+costs the same as that of one (the ranking of the 12 328 genes dominates, not the regulons). Compute all regulators you need in one pass and the later calls find them in the cache:
+
+```python
+pr.scan_regulators(lib, regulators, net, kinds=["xpr", "oe"], cache_dir="results/lincs_scans", n_jobs=6)    # ~4 min for 10 regulators (XPR + OE), once
+pb = {g: pr.perturbed_by(lib, g, net, kinds=["xpr", "oe"], min_cells=3, cache_dir="results/lincs_scans") for g in regulators}   # now cache hits
+```
+
+The cache key is the same as that of `perturbed_by` (same `kinds`, `cells`, `use`, `network_map`, `mvws`), existing caches are reused, only missing regulators are computed. `n_jobs` (threads, also in
+`LincsLibrary.activity`, `perturbed_by`, `tf_in_compounds`) speeds up the ranking ~2.5x at 4-8 threads (about 1 GB of memory per block in flight at `size=4000`). The normal quantiles of aREA now use
+`scipy.special.ndtri` (same values, ~25 % faster ranking).

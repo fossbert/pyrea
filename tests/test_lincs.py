@@ -406,3 +406,27 @@ def test_effect_concordance_runs_and_compares_with_random_pairs(world):
     assert ran >= 1
     with pytest.raises(ValueError, match="No usable regulon"):
         pr.effect_concordance(lib, "T0", "NOPE", net)
+
+
+def test_threaded_activity_and_single_pass_scan_share_the_cache(world, tmp_path, monkeypatch):
+    lib, net, *_ = world
+    ids = list(lib.signatures("xpr").index)
+    a1 = lib.activity(ids, net, size=7)
+    a4 = lib.activity(ids, net, size=7, n_jobs=4)                                   # many small blocks, several threads
+    pd.testing.assert_frame_equal(a1, a4)
+    regs = ["T0", "T1", "X"]
+    cache = tmp_path / "scans"
+    calls = []
+    orig = pr.LincsLibrary.activity
+    monkeypatch.setattr(pr.LincsLibrary, "activity", lambda self, *a, **k: (calls.append(k.get("regulators")), orig(self, *a, **k))[1])
+    out = pr.scan_regulators(lib, regs, net, kinds=["xpr"], cache_dir=cache, n_jobs=2)
+    assert calls == [regs] and list(out["xpr"].index) == regs                      # all regulators in one pass
+    ref = lib.activity(list(out["xpr"].columns), net, regulators=regs)
+    assert np.allclose(out["xpr"].loc[regs], ref.loc[regs], equal_nan=True)
+    calls.clear()
+    pr.scan_regulators(lib, regs, net, kinds=["xpr"], cache_dir=cache)             # fully cached: no pass
+    assert calls == []
+    r = pr.perturbed_by(lib, "T0", net, kinds=["xpr"], min_cells=1, cache_dir=cache)   # the cache of perturbed_by is the same
+    assert calls == [] and len(r.table) > 0
+    pr.scan_regulators(lib, regs + ["U"], net, kinds=["xpr"], cache_dir=cache)     # only the new regulator is computed
+    assert calls == [["U"]]

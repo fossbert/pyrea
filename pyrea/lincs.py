@@ -32,7 +32,7 @@ from scipy.stats import fisher_exact, false_discovery_control, mannwhitneyu, nor
 from .area_numpy import compact_regulons, metaviper, rank_transform, _nes_of
 
 __all__ = ["LincsLibrary", "LincsNetworks", "RankedEffects", "TfResponse", "tf_response", "perturbation_targets", "perturbed_by",
-           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP"]
+           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators"]
 
 _KINDS = {"trt_oe": "oe", "trt_xpr": "xpr", "trt_cp": "cp", "oe": "oe", "xpr": "xpr", "cp": "cp"}
 _REQUIRED = ("sig_id", "cell_iname")
@@ -275,7 +275,7 @@ class LincsLibrary:
     # ------------------------------------------------------------------ activity
     def activity(self, sig_ids: Sequence[str], networks: "LincsNetworks", regulators: Optional[Sequence[str]] = None,
                  use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0,
-                 per_network: bool = False, size: int = 2000):
+                 per_network: bool = False, size: int = 2000, n_jobs: int = 1):
         """Activity (NES) of regulators in signatures: aREA of every network, integrated like metaVIPER.
 
         Parameters
@@ -293,6 +293,9 @@ class LincsLibrary:
             Weight exponent of metaVIPER (``w = |NES| ** mvws``).
         per_network : bool
             Return a dict network -> DataFrame instead of the integrated DataFrame.
+        n_jobs : int
+            Threads for the computation of the blocks (the ranking of 12 328 genes per signature is the slow step and runs ~2.5x faster with 4-8 threads;
+            the file is still read by one thread). Each block in flight needs ~1 GB at ``size=4000``.
 
         Returns
         -------
@@ -323,18 +326,37 @@ class LincsLibrary:
         out = np.full((len(regs), len(ids)), np.nan)
         per = {n: np.full((len(regs), len(ids)), np.nan) for n in use} if per_network else None
         col = {sid: j for j, sid in enumerate(ids)}
-        for block_ids, X in self.blocks(ids, size):
-            t1, t2 = rank_transform(X.to_numpy())
+        def work(block_ids, Xb):
+            t1, t2 = rank_transform(Xb)
             arr = np.full((len(use), len(regs), len(block_ids)), np.nan)
             for k, n in enumerate(use):
                 for r, comp in sel[n].items():
                     arr[k, pos[r], :] = _nes_of(t1, t2, *comp)
             js = np.array([col[b] for b in block_ids])
             allowed = None if allowed_all is None else allowed_all[:, js]
-            out[:, js] = metaviper(arr, mvws=mvws, allowed=allowed)
+            return js, arr, metaviper(arr, mvws=mvws, allowed=allowed)
+
+        def store(res):
+            js, arr, integ = res
+            out[:, js] = integ
             if per_network:
                 for k, n in enumerate(use):
                     per[n][:, js] = arr[k]
+
+        if n_jobs <= 1:
+            for block_ids, X in self.blocks(ids, size):
+                store(work(block_ids, X.to_numpy()))
+        else:
+            from collections import deque
+            from concurrent.futures import ThreadPoolExecutor
+            pending = deque()
+            with ThreadPoolExecutor(int(n_jobs)) as ex:
+                for block_ids, X in self.blocks(ids, size):                    # the (single-threaded) file reading stays in this thread
+                    pending.append(ex.submit(work, block_ids, X.to_numpy()))
+                    while len(pending) > int(n_jobs):                          # at most n_jobs + 1 blocks in memory
+                        store(pending.popleft().result())
+                while pending:
+                    store(pending.popleft().result())
         if per_network:
             return {n: pd.DataFrame(v, index=regs, columns=ids) for n, v in per.items()}
         return pd.DataFrame(out, index=regs, columns=ids)
@@ -582,22 +604,62 @@ def perturbation_targets(lib: LincsLibrary, gene: str, networks: LincsNetworks, 
 
 
 # ---------------------------------------------------------------------- scans over many signatures
-def _scan(lib: LincsLibrary, tf: str, sig_ids: Sequence[str], networks: LincsNetworks, use, network_map, mvws, size, cache_dir) -> pd.Series:
-    f = None
-    if cache_dir is not None:
-        key = hashlib.sha1(repr((tf, hashlib.sha1("|".join(sig_ids).encode()).hexdigest(), sorted(networks.names if use is None else use),
-                                 networks.minsize, mvws, None if network_map is None else sorted((k, tuple(v)) for k, v in network_map.items()),
-                                 sorted((str(k), str(lib.files[k].stat().st_mtime_ns)) for k in set(lib.sig.loc[sig_ids, "kind"])))).encode()).hexdigest()[:20]
-        f = Path(cache_dir) / f"scan-{tf}-{key}.pkl"
-        if f.exists():
-            with open(f, "rb") as fh:
-                return pickle.load(fh)
-    act = lib.activity(sig_ids, networks, regulators=[tf], use=use, network_map=network_map, mvws=mvws, size=size).loc[tf]
+def _scan_file(lib: LincsLibrary, tf: str, sig_ids: Sequence[str], networks: LincsNetworks, use, network_map, mvws, cache_dir) -> Optional[Path]:
+    if cache_dir is None:
+        return None
+    key = hashlib.sha1(repr((tf, hashlib.sha1("|".join(sig_ids).encode()).hexdigest(), sorted(networks.names if use is None else use),
+                             networks.minsize, mvws, None if network_map is None else sorted((k, tuple(v)) for k, v in network_map.items()),
+                             sorted((str(k), str(lib.files[k].stat().st_mtime_ns)) for k in set(lib.sig.loc[sig_ids, "kind"])))).encode()).hexdigest()[:20]
+    return Path(cache_dir) / f"scan-{tf}-{key}.pkl"
+
+
+def _scan(lib: LincsLibrary, tf: str, sig_ids: Sequence[str], networks: LincsNetworks, use, network_map, mvws, size, cache_dir, n_jobs: int = 1) -> pd.Series:
+    f = _scan_file(lib, tf, sig_ids, networks, use, network_map, mvws, cache_dir)
+    if f is not None and f.exists():
+        with open(f, "rb") as fh:
+            return pickle.load(fh)
+    act = lib.activity(sig_ids, networks, regulators=[tf], use=use, network_map=network_map, mvws=mvws, size=size, n_jobs=n_jobs).loc[tf]
     if f is not None:
         f.parent.mkdir(parents=True, exist_ok=True)
         with open(f, "wb") as fh:
             pickle.dump(act, fh)
     return act
+
+
+def scan_regulators(lib: LincsLibrary, regulators: Sequence[str], networks: LincsNetworks, kinds: Sequence[str] = ("xpr", "oe"),
+                    cells: "str | Sequence[str] | None" = None, use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None,
+                    mvws: float = 1.0, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1,
+                    lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = None) -> dict:
+    """Activity of **several regulators** in all signatures of the kinds with a single pass over the files.
+
+    :func:`perturbed_by` / :func:`tf_in_compounds` read every signature for each regulator; reading and ranking the genes of a signature is the cost
+    (minutes per pass for XPR, all regulators come for free), so ten regulators cost ten passes there and one here. With ``cache_dir`` the result is
+    written in the cache of those functions: call this once with all regulators, then ``perturbed_by(lib, g, net, cache_dir=...)`` (same ``kinds`` /
+    ``cells`` / ``use`` / ``network_map`` / ``mvws``) finds every regulator in the cache. Regulators already cached are not recomputed.
+
+    Returns ``{kind: DataFrame regulators x signatures}`` (the cached ones are read, the others computed). ``n_jobs``: threads (see
+    :meth:`LincsLibrary.activity`; 4-8 speed the ranking up ~2.5x).
+    """
+    out = {}
+    regs = list(dict.fromkeys(map(str, regulators)))
+    for kind in [_KINDS[k] for k in kinds]:
+        s = lib.signatures(kind, cell=cells, lineage=lineage, times=times, qc_pass=qc_pass)
+        if s.empty:
+            continue
+        ids = list(s.index)
+        files = {g: _scan_file(lib, g, ids, networks, use, network_map, mvws, cache_dir) for g in regs}
+        have = {g: pickle.load(open(f, "rb")) for g, f in files.items() if f is not None and f.exists()}
+        need = [g for g in regs if g not in have]
+        if need:
+            act = lib.activity(ids, networks, regulators=need, use=use, network_map=network_map, mvws=mvws, size=size, n_jobs=n_jobs)
+            for g in act.index:
+                have[g] = act.loc[g]
+                if files[g] is not None:
+                    files[g].parent.mkdir(parents=True, exist_ok=True)
+                    with open(files[g], "wb") as fh:
+                        pickle.dump(act.loc[g], fh)
+        out[kind] = pd.DataFrame({g: have[g] for g in regs if g in have}).T
+    return out
 
 
 def _aggregate(df: pd.DataFrame, group: str, cell: str, min_cells: int) -> pd.DataFrame:
@@ -615,7 +677,7 @@ def _aggregate(df: pd.DataFrame, group: str, cell: str, min_cells: int) -> pd.Da
 
 def perturbed_by(lib: LincsLibrary, tf: str, networks: LincsNetworks, kinds: Sequence[str] = ("xpr", "oe"), cells: "str | Sequence[str] | None" = None,
                  use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0,
-                 min_cells: int = 2, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True) -> RankedEffects:
+                 min_cells: int = 2, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> RankedEffects:
     """The perturbation of which genes changes the activity of ``tf`` most (for regulators whose own gene has no perturbation)?
 
     The activity of ``tf`` is determined in **all** signatures of the kinds (``"xpr"`` knockout, ``"oe"`` overexpression; chunked, cached with
@@ -629,7 +691,7 @@ def perturbed_by(lib: LincsLibrary, tf: str, networks: LincsNetworks, kinds: Seq
         s = lib.signatures(kind, cell=cells, qc_pass=qc_pass)
         if s.empty:
             continue
-        act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir)
+        act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir, n_jobs)
         d = pd.DataFrame({"kind": kind, "gene": s["pert"], "cell": s["cell"], "nes": act.reindex(s.index)})
         d = d.dropna(subset=["nes"])
         grp = d.groupby(["kind", "cell"])["nes"]
@@ -682,7 +744,7 @@ def perturbation_specificity(lib: LincsLibrary, tf: str, genes: Sequence[str], n
 def tf_in_compounds(lib: LincsLibrary, tf: str, networks: LincsNetworks, cells: "str | Sequence[str] | None" = None, lineage: "str | Sequence[str] | None" = None,
                     times: Optional[Sequence[float]] = None, min_dose: Optional[float] = None, use: Optional[Sequence[str]] = None,
                     network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, min_cells: int = 2, size: int = 4000,
-                    cache_dir: Union[str, Path, None] = None, qc_pass: bool = True) -> RankedEffects:
+                    cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> RankedEffects:
     """Which compounds raise or lower the activity of ``tf`` (CP signatures)?
 
     Selection by ``cells`` / ``lineage`` / ``times`` (hours) / ``min_dose``. The activity is standardised within cell line and time (dose and plate
@@ -693,7 +755,7 @@ def tf_in_compounds(lib: LincsLibrary, tf: str, networks: LincsNetworks, cells: 
     s = lib.signatures("cp", cell=cells, lineage=lineage, times=times, min_dose=min_dose, qc_pass=qc_pass)
     if s.empty:
         raise ValueError("No compound signatures for this selection")
-    act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir)
+    act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir, n_jobs)
     pid = s["pert_id"].astype(str) if "pert_id" in s else s["pert"]
     d = pd.DataFrame({"pert_id": pid, "cell": s["cell"], "time": s["time"], "nes": act.reindex(s.index)}).dropna(subset=["nes"])
     grp = d.groupby(["cell", "time"], dropna=False)["nes"]

@@ -17,6 +17,7 @@ from typing import Mapping, Optional, Sequence
 import numpy as np
 import pandas as pd
 from scipy.stats import norm, rankdata
+from scipy.special import ndtri
 
 __all__ = ["compact_regulons", "rank_transform", "area_nes", "metaviper"]
 
@@ -60,7 +61,7 @@ def rank_transform(X: np.ndarray) -> tuple:
     t2 = rankdata(X, axis=0) / (n + 1)
     t1 = np.abs(t2 - 0.5) * 2
     t1 = t1 + (1 - t1.max(axis=0)) / 2
-    return norm.ppf(t1), norm.ppf(t2)
+    return ndtri(t1), ndtri(t2)
 
 
 def _nes_of(t1: np.ndarray, t2: np.ndarray, idx: np.ndarray, mor: np.ndarray, lik: np.ndarray) -> np.ndarray:
