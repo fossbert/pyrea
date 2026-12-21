@@ -175,3 +175,29 @@ pb = {g: pr.perturbed_by(lib, g, net, kinds=["xpr", "oe"], min_cells=3, cache_di
 The cache key is the same as that of `perturbed_by` (same `kinds`, `cells`, `use`, `network_map`, `mvws`), existing caches are reused, only missing regulators are computed. `n_jobs` (threads, also in
 `LincsLibrary.activity`, `perturbed_by`, `tf_in_compounds`) speeds up the ranking ~2.5x at 4-8 threads (about 1 GB of memory per block in flight at `size=4000`). The normal quantiles of aREA now use
 `scipy.special.ndtri` (same values, ~25 % faster ranking).
+
+## The regulators a compound changes: `compound_targets`
+
+```python
+r = pr.compound_targets(lib, "entinostat", net, cells=["MCF7", "A549", "HT29", "A375", "PC3"], times=[24], min_cells=3, n_jobs=6)    # name or pert_id
+r.up(15); r.down(15)        # regulator, z, z_median, n_cells, n_signatures, frac_same_sign, p, q
+r.meta["moa"], r.meta["target"]
+```
+
+The reverse of `tf_in_compounds`: the activity of **all** regulators is determined in the signatures of the compound and in up to `background` (400) signatures of other compounds per cell line and time;
+every regulator is standardised against that background, the signatures of a cell line are summarised by the median and the cell lines by Stouffer's z. Doses are pooled (`min_dose=` or one call per dose).
+All regulators of 23 networks take a few minutes (the NES of ~1 700 regulators in ~2 000 signatures); with `regulators=[...]` it takes seconds. Example (5 lines, 24 h): the HDAC inhibitor entinostat
+raises FOXC1, MSX2, SNAI1, WNT5A (z 3.9-4.5, q 0.01-0.02) and also ZEB1 (z 3.0) and ZCCHC24 (z 3.3); the mTOR inhibitor AZD-8055 gives ZEB1 +1.2 and ZCCHC24 +0.9 (not significant against 2 000 background signatures).
+`q` is over ~1 700 regulators and the signatures are correlated: a ranking aid.
+
+## Modules of regulators: `module_score`, `module_effects`, `module_compounds`
+
+```python
+m = pr.module_effects(lib, net, ["ZEB1", "ZCCHC24", "SNAI2"], kinds=["xpr", "oe"], min_cells=3, cache_dir="results/lincs_scans", n_jobs=6)     # which gene perturbations move the module
+c = pr.module_compounds(lib, net, ["ZEB1", "ZCCHC24", "SNAI2"], lineage="breast", times=[24], min_cells=2, cache_dir="results/lincs_scans")   # which compounds
+pr.compound_set_enrichment(c, top=100, direction="up")
+```
+
+`module_score(activity, genes)` is the mean NES of the members weighted by `|NES|` (strongly active members count more, the scale stays that of a NES). `module_effects` / `module_compounds` are
+`perturbed_by` / `tf_in_compounds` for that score (same standardisation, aggregation and cache; all members in one pass, see `scan_regulators`); a module of one regulator gives exactly their tables.
+Members without a usable regulon are left out (`m.attrs["genes_used"]`, `c.meta["genes_used"]`).

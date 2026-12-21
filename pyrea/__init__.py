@@ -25,7 +25,7 @@ from .activity_specificity import activity_specificity, ActivitySpecificity, act
 from .covariates import score_genesets, available_covariates, load_covariates, add_covariates, remove_covariates, resolve_covariates
 from .area_numpy import compact_regulons, rank_transform, area_nes, metaviper
 from .lincs import (LincsLibrary, LincsNetworks, RankedEffects, TfResponse, tf_response, perturbation_targets, perturbed_by,
-                    perturbation_specificity, tf_in_compounds, compound_set_enrichment, DEFAULT_LINEAGE_MAP, effect_concordance, EffectConcordance, scan_regulators)
+                    perturbation_specificity, tf_in_compounds, compound_set_enrichment, DEFAULT_LINEAGE_MAP, effect_concordance, EffectConcordance, scan_regulators, module_score, module_effects, module_compounds, compound_targets)
 from .estimate import read_estimate, import_estimate, ESTIMATE_COHORTS
 from .prism import PrismData, read_prism_primary, read_prism_secondary
 from .depmap import DepMap, match_lincs_models, cell_line_activity

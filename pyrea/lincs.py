@@ -12,6 +12,8 @@ Questions this answers for a candidate (e.g. ZEB1 or ZCCHC24):
 - :func:`perturbation_targets`: which other regulators change when the gene is perturbed (top X)?
 - :func:`perturbed_by`: for a regulator whose gene has no perturbation: the perturbation of which genes changes its activity most?
 - :func:`tf_in_compounds`: which compounds raise or lower its activity, and which mechanisms of action are enriched?
+- :func:`compound_targets`: the reverse: which regulators does a compound change?
+- :func:`module_effects` / :func:`module_compounds`: the same questions for a module (weighted mean NES) of several regulators.
 - :func:`effect_concordance`: do two regulators respond alike to the same perturbations, more than random regulator pairs of the network?
 """
 
@@ -32,7 +34,7 @@ from scipy.stats import fisher_exact, false_discovery_control, mannwhitneyu, nor
 from .area_numpy import compact_regulons, metaviper, rank_transform, _nes_of
 
 __all__ = ["LincsLibrary", "LincsNetworks", "RankedEffects", "TfResponse", "tf_response", "perturbation_targets", "perturbed_by",
-           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators"]
+           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators", "module_score", "module_effects", "module_compounds", "compound_targets"]
 
 _KINDS = {"trt_oe": "oe", "trt_xpr": "xpr", "trt_cp": "cp", "oe": "oe", "xpr": "xpr", "cp": "cp"}
 _REQUIRED = ("sig_id", "cell_iname")
@@ -629,7 +631,7 @@ def _scan(lib: LincsLibrary, tf: str, sig_ids: Sequence[str], networks: LincsNet
 def scan_regulators(lib: LincsLibrary, regulators: Sequence[str], networks: LincsNetworks, kinds: Sequence[str] = ("xpr", "oe"),
                     cells: "str | Sequence[str] | None" = None, use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None,
                     mvws: float = 1.0, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1,
-                    lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = None) -> dict:
+                    lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = None, min_dose: Optional[float] = None) -> dict:
     """Activity of **several regulators** in all signatures of the kinds with a single pass over the files.
 
     :func:`perturbed_by` / :func:`tf_in_compounds` read every signature for each regulator; reading and ranking the genes of a signature is the cost
@@ -643,7 +645,7 @@ def scan_regulators(lib: LincsLibrary, regulators: Sequence[str], networks: Linc
     out = {}
     regs = list(dict.fromkeys(map(str, regulators)))
     for kind in [_KINDS[k] for k in kinds]:
-        s = lib.signatures(kind, cell=cells, lineage=lineage, times=times, qc_pass=qc_pass)
+        s = lib.signatures(kind, cell=cells, lineage=lineage, times=times, min_dose=min_dose, qc_pass=qc_pass)
         if s.empty:
             continue
         ids = list(s.index)
@@ -675,6 +677,33 @@ def _aggregate(df: pd.DataFrame, group: str, cell: str, min_cells: int) -> pd.Da
     return out.reset_index()
 
 
+def _perturbation_table(s: pd.DataFrame, nes: pd.Series, kind: str, min_cells: int) -> pd.DataFrame:
+    """Per perturbed gene: the activity (or module score) ``nes`` of the signatures ``s`` standardised within cell line and kind, median per cell line,
+    Stouffer over the cell lines (the part of :func:`perturbed_by` after the scan)."""
+    d = pd.DataFrame({"kind": kind, "gene": s["pert"], "cell": s["cell"], "nes": nes.reindex(s.index)}).dropna(subset=["nes"])
+    grp = d.groupby(["kind", "cell"])["nes"]
+    d["z"] = (d["nes"] - grp.transform("mean")) / grp.transform("std").replace(0, np.nan)
+    agg = _aggregate(d.dropna(subset=["z"]), "gene", "cell", min_cells)
+    agg.insert(0, "kind", kind)
+    agg["q"] = _bh(agg["p"].to_numpy())
+    return agg
+
+
+def _compound_table(lib: LincsLibrary, s: pd.DataFrame, nes: pd.Series, min_cells: int) -> pd.DataFrame:
+    """Per compound: ``nes`` of the signatures ``s`` standardised within cell line and time, median per cell line, Stouffer over the cell lines, with
+    name, mechanism of action and target (the part of :func:`tf_in_compounds` after the scan)."""
+    pid = s["pert_id"].astype(str) if "pert_id" in s else s["pert"]
+    d = pd.DataFrame({"pert_id": pid, "cell": s["cell"], "time": s["time"], "nes": nes.reindex(s.index)}).dropna(subset=["nes"])
+    grp = d.groupby(["cell", "time"], dropna=False)["nes"]
+    d["z"] = (d["nes"] - grp.transform("mean")) / grp.transform("std").replace(0, np.nan)
+    agg = _aggregate(d.dropna(subset=["z"]), "pert_id", "cell", min_cells)
+    info = lib.compound_info(agg["pert_id"])
+    agg.insert(1, "compound", info["cmap_name"].to_numpy())
+    agg["moa"], agg["target"] = info["moa"].to_numpy(), info["target"].to_numpy()
+    agg["q"] = _bh(agg["p"].to_numpy())
+    return agg
+
+
 def perturbed_by(lib: LincsLibrary, tf: str, networks: LincsNetworks, kinds: Sequence[str] = ("xpr", "oe"), cells: "str | Sequence[str] | None" = None,
                  use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0,
                  min_cells: int = 2, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> RankedEffects:
@@ -692,14 +721,7 @@ def perturbed_by(lib: LincsLibrary, tf: str, networks: LincsNetworks, kinds: Seq
         if s.empty:
             continue
         act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir, n_jobs)
-        d = pd.DataFrame({"kind": kind, "gene": s["pert"], "cell": s["cell"], "nes": act.reindex(s.index)})
-        d = d.dropna(subset=["nes"])
-        grp = d.groupby(["kind", "cell"])["nes"]
-        sd = grp.transform("std").replace(0, np.nan)
-        d["z"] = (d["nes"] - grp.transform("mean")) / sd
-        agg = _aggregate(d.dropna(subset=["z"]), "gene", "cell", min_cells)
-        agg.insert(0, "kind", kind)
-        agg["q"] = _bh(agg["p"].to_numpy())
+        agg = _perturbation_table(s, act, kind, min_cells)
         agg["self"] = agg["gene"].str.upper() == str(tf).upper()
         parts.append(agg)
     if not parts:
@@ -756,16 +778,123 @@ def tf_in_compounds(lib: LincsLibrary, tf: str, networks: LincsNetworks, cells: 
     if s.empty:
         raise ValueError("No compound signatures for this selection")
     act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir, n_jobs)
-    pid = s["pert_id"].astype(str) if "pert_id" in s else s["pert"]
-    d = pd.DataFrame({"pert_id": pid, "cell": s["cell"], "time": s["time"], "nes": act.reindex(s.index)}).dropna(subset=["nes"])
-    grp = d.groupby(["cell", "time"], dropna=False)["nes"]
-    d["z"] = (d["nes"] - grp.transform("mean")) / grp.transform("std").replace(0, np.nan)
-    agg = _aggregate(d.dropna(subset=["z"]), "pert_id", "cell", min_cells)
-    info = lib.compound_info(agg["pert_id"])
-    agg.insert(1, "compound", info["cmap_name"].to_numpy())
-    agg["moa"], agg["target"] = info["moa"].to_numpy(), info["target"].to_numpy()
-    agg["q"] = _bh(agg["p"].to_numpy())
+    agg = _compound_table(lib, s, act, min_cells)
     return RankedEffects(agg, {"what": f"compounds changing {tf}", "tf": tf, "n_signatures": len(s)})
+
+
+# ---------------------------------------------------------------------- modules of regulators
+def module_score(activity: pd.DataFrame, genes: Optional[Sequence[str]] = None) -> pd.Series:
+    """Score of a **module** of regulators per column (signature, cell line): the mean of their NES weighted by ``|NES|`` (``sum(NES*|NES|) / sum(|NES|)``),
+    so that strongly active members count more and the score keeps the scale of a NES. ``activity``: regulators x signatures; ``genes``: the members
+    (those not in ``activity`` are ignored); missing where no member has a value."""
+    A = activity if genes is None else activity.loc[[g for g in dict.fromkeys(map(str, genes)) if g in activity.index]]
+    if len(A) == 0:
+        raise ValueError("None of the module genes is in the activity matrix")
+    w = A.abs()
+    return (A * w).sum(axis=0, min_count=1) / w.sum(axis=0, min_count=1)
+
+
+def module_effects(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence[str], kinds: Sequence[str] = ("xpr", "oe"),
+                   cells: "str | Sequence[str] | None" = None, min_cells: int = 3, use: Optional[Sequence[str]] = None,
+                   network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, size: int = 4000,
+                   cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> pd.DataFrame:
+    """The perturbation of which genes changes a **module** of regulators (:func:`module_score` of ``genes``)? Like :func:`perturbed_by` for one regulator:
+    the module score of the signatures is standardised within cell line and kind, summarised per perturbed gene by the median per cell line and
+    Stouffer's z. All members are scanned in one pass (:func:`scan_regulators`; ``cache_dir`` is shared with :func:`perturbed_by`).
+
+    Returns a DataFrame (``kind``, ``gene``, ``z``, ``z_median``, ``n_cells``, ``n_signatures``, ``frac_same_sign``, ``p``, ``q``, ``in_module``: the gene is a
+    member). ``attrs["genes_used"]`` lists the members with a usable regulon.
+    """
+    genes = list(dict.fromkeys(map(str, genes)))
+    scans = scan_regulators(lib, genes, networks, kinds=kinds, cells=cells, use=use, network_map=network_map, mvws=mvws, size=size, cache_dir=cache_dir,
+                            qc_pass=qc_pass, n_jobs=n_jobs)
+    if not scans:
+        raise ValueError(f"No signatures of the kinds {list(kinds)}")
+    parts, used = [], set()
+    for kind, nes in scans.items():
+        used |= set(nes.index)
+        s = lib.signatures(kind, cell=cells, qc_pass=qc_pass)
+        agg = _perturbation_table(s, module_score(nes), kind, min_cells)
+        agg["in_module"] = agg["gene"].str.upper().isin([g.upper() for g in genes])
+        parts.append(agg)
+    out = pd.concat(parts, ignore_index=True)
+    out.attrs["genes_used"] = sorted(used)
+    return out
+
+
+def module_compounds(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence[str], cells: "str | Sequence[str] | None" = None,
+                     lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None,
+                     min_cells: int = 2, use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None,
+                     mvws: float = 1.0, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> RankedEffects:
+    """Which compounds raise or lower a **module** of regulators (:func:`module_score` of ``genes``)? Like :func:`tf_in_compounds` for one regulator (same
+    standardisation within cell line and time, median per cell line, Stouffer's z; same selection arguments and shared cache), all members in one pass."""
+    genes = list(dict.fromkeys(map(str, genes)))
+    scans = scan_regulators(lib, genes, networks, kinds=["cp"], cells=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose,
+                            use=use, network_map=network_map, mvws=mvws, size=size, cache_dir=cache_dir, qc_pass=qc_pass, n_jobs=n_jobs)
+    if "cp" not in scans:
+        raise ValueError("No compound signatures for this selection")
+    s = lib.signatures("cp", cell=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose, qc_pass=qc_pass)
+    agg = _compound_table(lib, s, module_score(scans["cp"]), min_cells)
+    return RankedEffects(agg, {"what": "compounds changing the module", "genes": genes, "genes_used": sorted(scans["cp"].index), "n_signatures": len(s)})
+
+
+# ---------------------------------------------------------------------- the regulators a compound changes
+def compound_targets(lib: LincsLibrary, compound: str, networks: LincsNetworks, cells: "str | Sequence[str] | None" = None,
+                     lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None,
+                     regulators: Optional[Sequence[str]] = None, use: Optional[Sequence[str]] = None,
+                     network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, background: int = 400, min_cells: int = 1,
+                     seed: int = 0, size: int = 2000, n_jobs: int = 1, qc_pass: bool = True) -> RankedEffects:
+    """Which regulators change their activity when a **compound** is applied (the reverse of :func:`tf_in_compounds`)?
+
+    The activity of all regulators of the networks (or ``regulators``) is determined in the signatures of the compound (``compound``: ``cmap_name`` or
+    ``pert_id``; selection by ``cells`` / ``lineage`` / ``times`` / ``min_dose``) and in up to ``background`` signatures **of other compounds per cell line
+    and time**; each value is standardised against the activity of the same regulator in that background (``z`` per signature), the signatures of a cell
+    line are summarised by their median, the cell lines by Stouffer's z. Doses are pooled (select with ``min_dose`` or call once per dose).
+    NES values of different regulators are not compared directly.
+
+    Returns a :class:`RankedEffects`; ``table``: ``regulator``, ``z`` (positive: the activity rises), ``z_median``, ``n_cells``, ``n_signatures``,
+    ``frac_same_sign``, ``p``, ``q`` (normal approximation, Benjamini-Hochberg over the regulators; replicate signatures are correlated: a ranking aid).
+    ``up()`` / ``down()`` list the strongest rises / falls.
+    """
+    own = lib.signatures("cp", compound=compound, cell=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose, qc_pass=qc_pass)
+    if own.empty:
+        raise ValueError(f"No signatures of the compound {compound!r} for this selection")
+    pool = lib.signatures("cp", cell=sorted(set(own["cell"])), times=None if times is None else list(times), qc_pass=qc_pass)
+    key_own = own["pert_id"].astype(str) if "pert_id" in own else own["pert"]
+    own_pid = set(key_own)
+    pool_key = pool["pert_id"].astype(str) if "pert_id" in pool else pool["pert"]
+    pool = pool[~pool_key.isin(own_pid) & (pool["pert"].str.lower() != str(compound).lower())]
+    groups = own.groupby(["cell", "time"], dropna=False).size().index
+    rng = np.random.default_rng(seed)
+    bg_ids = []
+    for cell, time in groups:
+        g = pool[(pool["cell"] == cell) & (pool["time"].fillna(-1) == (-1 if pd.isna(time) else time))]
+        bg_ids += list(g.index if len(g) <= background else g.sample(background, random_state=int(rng.integers(1 << 31))).index)
+    if len(bg_ids) < 20:
+        raise ValueError(f"Only {len(bg_ids)} background signatures of other compounds in these cell lines / times")
+    act = lib.activity(list(own.index) + bg_ids, networks, regulators=regulators, use=use, network_map=network_map, mvws=mvws, size=size, n_jobs=n_jobs)
+    a_own, a_bg = act[list(own.index)], act[bg_ids]
+    bgm = lib.sig.loc[bg_ids, ["cell", "time"]]
+    pooled_m, pooled_s = a_bg.mean(axis=1), a_bg.std(axis=1).replace(0, np.nan)
+    z = pd.DataFrame(index=act.index, columns=a_own.columns, dtype=float)
+    for (cell, time) in groups:
+        sel = ((bgm["cell"] == cell) & (bgm["time"].fillna(-1) == (-1 if pd.isna(time) else time))).to_numpy()
+        m, sd = (a_bg.loc[:, sel].mean(axis=1), a_bg.loc[:, sel].std(axis=1).replace(0, np.nan)) if sel.sum() >= 20 else (pooled_m, pooled_s)
+        mine = own.index[(own["cell"] == cell) & (own["time"].fillna(-1) == (-1 if pd.isna(time) else time))]
+        z[list(mine)] = (a_own[list(mine)].sub(m, axis=0)).div(sd, axis=0)
+    percell = z.T.groupby(own["cell"].to_numpy()).median().T
+    k = percell.notna().sum(axis=1)
+    zsum = percell.sum(axis=1, skipna=True) / np.sqrt(k.replace(0, np.nan))
+    sign = np.sign(zsum.to_numpy())[:, None]
+    frac = ((np.sign(percell.to_numpy()) == sign) & percell.notna().to_numpy()).sum(axis=1) / k.replace(0, np.nan).to_numpy()
+    tab = pd.DataFrame({"regulator": act.index, "z": zsum.to_numpy(), "z_median": percell.median(axis=1).to_numpy(), "n_cells": k.to_numpy(),
+                        "n_signatures": len(own), "frac_same_sign": frac})
+    tab["p"] = 2 * norm.sf(np.abs(tab["z"]))
+    tab = tab[tab["n_cells"] >= min_cells].reset_index(drop=True)
+    tab["q"] = _bh(tab["p"].to_numpy())
+    info = lib.compound_info(sorted(own_pid))
+    return RankedEffects(tab, {"what": f"regulators changed by {compound}", "compound": compound, "n_signatures": len(own), "n_background": len(bg_ids),
+                               "cells": sorted(set(own["cell"])), "moa": "; ".join(sorted(set(info["moa"]) - {""})), "target": "; ".join(sorted(set(info["target"]) - {""}))})
 
 
 def compound_set_enrichment(effects: RankedEffects, top: int = 100, direction: str = "down", column: str = "moa", min_size: int = 3) -> pd.DataFrame:
