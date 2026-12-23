@@ -34,7 +34,7 @@ from scipy.stats import fisher_exact, false_discovery_control, mannwhitneyu, nor
 from .area_numpy import compact_regulons, metaviper, rank_transform, _nes_of
 
 __all__ = ["LincsLibrary", "LincsNetworks", "RankedEffects", "TfResponse", "tf_response", "perturbation_targets", "perturbed_by",
-           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators", "module_score", "module_effects", "module_compounds", "compound_targets"]
+           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators", "module_score", "module_effects", "module_compounds", "compound_targets", "CompoundMatrices"]
 
 _KINDS = {"trt_oe": "oe", "trt_xpr": "xpr", "trt_cp": "cp", "oe": "oe", "xpr": "xpr", "cp": "cp"}
 _REQUIRED = ("sig_id", "cell_iname")
@@ -274,6 +274,108 @@ class LincsLibrary:
         co = self.compoundinfo.reindex(ids)
         return pd.DataFrame({c: co[c].fillna("").astype(str) if c in co else "" for c in ("cmap_name", "target", "moa")}, index=ids)
 
+    # ------------------------------------------------------------------ compound matrices
+    def compound_matrix(self, cells: "str | Sequence[str] | None" = None, lineage: "str | Sequence[str] | None" = None,
+                        times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None, dose: str = "pool", how: str = "median",
+                        min_signatures: int = 1, size: int = 2000, qc_pass: bool = True) -> "CompoundMatrices":
+        """One **genes x compounds matrix per cell line** of the level 5 compound signatures (the moderated z-scores of the file, no further processing).
+
+        Several signatures of a compound in a cell line (replicates, doses, plates) are summarised per gene (``how``). The cell lines are kept
+        apart: effects are cell-line specific and the files are standardised per plate, not across cell lines. The result feeds aREA directly
+        (``pr.area_nes(cm["AGS"], regulon)``).
+
+        Parameters
+        ----------
+        cells, lineage : selection of the cell lines (``cells`` by name, ``lineage`` e.g. ``"stomach"``).
+        times : hours (default ``(24,)``; ``None``: all). With more than one time in the selection the time becomes part of the column key.
+        min_dose : keep only doses >= ``min_dose`` (uM).
+        dose : {"pool", "max", "each"}
+            ``"pool"``: all doses of a compound in one column; ``"max"``: only the highest dose of each compound in the cell line; ``"each"``: one column
+            per compound and dose.
+        how : {"median", "mean"}
+            Summary over the signatures of a column.
+        min_signatures : int
+            Columns with fewer signatures are left out.
+        size : int
+            Signatures read at a time (memory: ~50 KB per signature); a compound is never split between reads.
+        qc_pass : bool
+            Keep only the signatures that passed the CLUE quality control.
+
+        Returns
+        -------
+        :class:`CompoundMatrices`
+        """
+        if dose not in ("pool", "max", "each"):
+            raise ValueError("dose must be 'pool', 'max' or 'each'")
+        if how not in ("median", "mean"):
+            raise ValueError("how must be 'median' or 'mean'")
+        sel = self.signatures("cp", cell=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose, qc_pass=qc_pass)
+        if sel.empty:
+            raise ValueError("No compound signatures for this selection")
+        pid = sel["pert_id"].astype(str) if "pert_id" in sel else sel["pert"].astype(str)
+        sel = sel.assign(_cid=pid.to_numpy())
+        split_time = sel["time"].nunique(dropna=False) > 1
+        if dose == "max":
+            top = sel.groupby(["cell", "_cid"])["dose"].transform("max")
+            sel = sel[(sel["dose"] == top) | (sel["dose"].isna() & top.isna())]
+
+        def key(row_cid, row_dose, row_time):
+            k = row_cid
+            if dose == "each":
+                k += f"|{row_dose:g}uM" if pd.notna(row_dose) else "|NA"
+            if split_time:
+                k += f"|{row_time:g}h" if pd.notna(row_time) else "|NA"
+            return k
+
+        sel = sel.assign(_key=[key(a, b, c) for a, b, c in zip(sel["_cid"], sel["dose"], sel["time"])])
+        mats, counts = {}, {}
+        for cell, g in sel.groupby("cell", sort=True):
+            g = g.sort_values(["_key", "file_row"])
+            keys = g["_key"].to_numpy()
+            starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+            ends = np.r_[starts[1:], len(g)]
+            sizes = ends - starts
+            keep = np.flatnonzero(sizes >= min_signatures)
+            cols, vals, n_sig = [], [], []
+            batch, batch_n = [], 0
+
+            def flush():
+                nonlocal batch, batch_n
+                if not batch:
+                    return
+                ids = [i for k in batch for i in g.index[starts[k]:ends[k]]]
+                X = self.read(ids)
+                pos = 0
+                for k in batch:
+                    n = int(sizes[k])
+                    blk = X.iloc[:, pos:pos + n]
+                    vals.append((blk.median(axis=1) if how == "median" else blk.mean(axis=1)).to_numpy(dtype=np.float32))
+                    cols.append(keys[starts[k]])
+                    n_sig.append(n)
+                    pos += n
+                batch, batch_n = [], 0
+
+            for k in keep:
+                if batch and batch_n + sizes[k] > size:
+                    flush()
+                batch.append(k)
+                batch_n += int(sizes[k])
+            flush()
+            if cols:
+                mats[str(cell)] = pd.DataFrame(np.column_stack(vals), index=self.genes, columns=cols)
+                counts[str(cell)] = pd.Series(n_sig, index=cols, name="n_signatures")
+        if not mats:
+            raise ValueError(f"No compound with at least {min_signatures} signature(s) in a cell line")
+        first = sel.drop_duplicates("_key").set_index("_key")
+        allkeys = sorted({c for m in mats.values() for c in m.columns})
+        info = self.compound_info([k.split("|")[0] for k in allkeys])
+        info = pd.DataFrame({"pert_id": [k.split("|")[0] for k in allkeys], "compound": info["cmap_name"].to_numpy(), "moa": info["moa"].to_numpy(),
+                             "target": info["target"].to_numpy()}, index=allkeys)
+        info["dose"] = first["dose"].reindex(allkeys).to_numpy() if dose == "each" else np.nan
+        info["time"] = first["time"].reindex(allkeys).to_numpy() if split_time else (float(sel["time"].iloc[0]) if sel["time"].notna().any() else np.nan)
+        return CompoundMatrices(mats, info, counts, {"how": how, "dose": dose, "times": None if times is None else list(times), "min_dose": min_dose,
+                                                       "min_signatures": min_signatures, "n_signatures": len(sel), "value": "level 5 moderated z-score"})
+
     # ------------------------------------------------------------------ activity
     def activity(self, sig_ids: Sequence[str], networks: "LincsNetworks", regulators: Optional[Sequence[str]] = None,
                  use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0,
@@ -362,6 +464,33 @@ class LincsLibrary:
         if per_network:
             return {n: pd.DataFrame(v, index=regs, columns=ids) for n, v in per.items()}
         return pd.DataFrame(out, index=regs, columns=ids)
+
+
+@dataclass
+class CompoundMatrices:
+    """Result of :meth:`LincsLibrary.compound_matrix`: ``matrices`` (dict cell line -> DataFrame genes x compounds), ``compounds`` (one row per column key:
+    ``pert_id``, ``compound`` name, ``moa``, ``target``, ``dose``, ``time``), ``n_signatures`` (dict cell line -> Series of the signatures per column),
+    ``meta``. ``cm["AGS"]`` is the matrix of a cell line; ``cm.cells`` lists them; ``cm.stack()`` joins all into one genes x (cell|compound) matrix."""
+
+    matrices: dict
+    compounds: pd.DataFrame
+    n_signatures: dict
+    meta: dict = field(default_factory=dict)
+
+    @property
+    def cells(self) -> list:
+        return list(self.matrices)
+
+    def __getitem__(self, cell: str) -> pd.DataFrame:
+        return self.matrices[cell]
+
+    def __repr__(self) -> str:
+        return "CompoundMatrices(" + ", ".join(f"{c}: {m.shape[1]} compounds" for c, m in self.matrices.items()) + f"; {len(self.matrices[next(iter(self.matrices))])} genes)"
+
+    def stack(self, sep: str = "|") -> pd.DataFrame:
+        """All matrices side by side, columns ``cell|compound`` (a compound missing in a cell line is simply absent)."""
+        return pd.concat({c: m for c, m in self.matrices.items()}, axis=1).set_axis(
+            [f"{c}{sep}{k}" for c, m in self.matrices.items() for k in m.columns], axis=1)
 
 
 # ---------------------------------------------------------------------- the networks

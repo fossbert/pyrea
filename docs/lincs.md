@@ -201,3 +201,23 @@ pr.compound_set_enrichment(c, top=100, direction="up")
 `module_score(activity, genes)` is the mean NES of the members weighted by `|NES|` (strongly active members count more, the scale stays that of a NES). `module_effects` / `module_compounds` are
 `perturbed_by` / `tf_in_compounds` for that score (same standardisation, aggregation and cache; all members in one pass, see `scan_regulators`); a module of one regulator gives exactly their tables.
 Members without a usable regulon are left out (`m.attrs["genes_used"]`, `c.meta["genes_used"]`).
+
+## The compound signatures as matrices: `compound_matrix`
+
+```python
+cm = lib.compound_matrix(lineage="stomach", times=[24])         # one genes x compounds matrix per cell line (AGS, IM95, MKN45)
+cm                                                              # CompoundMatrices(AGS: 96 compounds, IM95: 119 compounds, MKN45: 119 compounds; 12327 genes)
+cm["AGS"]                                                       # DataFrame genes x compounds (columns: BRD-K... ids)
+cm.compounds                                                    # per column: pert_id, compound name, moa, target, dose, time
+cm.n_signatures["AGS"]                                          # signatures behind every column
+cm.stack()                                                      # all lines side by side, columns "cell|compound"
+
+reg = pr.read_regulon_rds("TF_network.rds")                     # your own aREA on the values
+nes = {cell: pr.area_nes(m, reg, minsize=25) for cell, m in cm.matrices.items()}      # regulators x compounds per cell line
+```
+
+The values are the **level 5 moderated z-scores** of the CLUE beta files (differential expression against the plate controls, comparable between signatures), not log fold changes; log fold changes
+are the lower levels, not part of the download. Replicates, doses and plates of a compound in a cell line are summarised per gene (`how="median"|"mean"`); `dose="pool"` (default) pools all doses,
+`"max"` takes the highest dose of every compound in the cell line, `"each"` makes a column per compound and dose (`BRD-K...|10uM`); with several times in the selection the time is part of the column key
+(`BRD-K...|24h`). The cell lines are never pooled: effects are cell-line specific. `min_signatures` leaves out sparse columns; `size` limits the signatures read at a time (~50 KB each; a compound is never split
+between reads).

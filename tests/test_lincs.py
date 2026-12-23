@@ -474,3 +474,40 @@ def test_compound_targets_finds_the_regulator_a_compound_changes(world):
     assert set(one.table["regulator"]) == {"T1", "X"} and one.table["n_cells"].max() == 2
     with pytest.raises(ValueError, match="No signatures of the compound"):
         pr.compound_targets(lib, "nope", net)
+
+
+def test_compound_matrix_per_cell_line(world):
+    lib, *_ = world
+    cm = lib.compound_matrix(times=[24])                                           # even drugs are measured at 24 h (two doses each)
+    assert cm.cells == CELLS and cm["c1"].shape == (len(lib.genes), 13) and set(cm["c1"].columns) == {f"BRD-{c:03d}" for c in range(0, 25, 2)}
+    assert (cm.n_signatures["c1"] == 2).all() and cm["c1"].dtypes.iloc[0] == np.float32
+    s = lib.signatures("cp", cell="c2", compound="drug4", times=[24])
+    X = lib.read(list(s.index))
+    assert len(s) == 2 and np.allclose(cm["c2"]["BRD-004"], X.median(axis=1)) and np.allclose(pr.LincsLibrary.compound_matrix(lib, times=[24], how="mean")["c2"]["BRD-004"], X.mean(axis=1))
+    mx = lib.compound_matrix(times=[24], dose="max")                               # only the highest dose
+    hi = s.loc[s["dose"] == s["dose"].max()].index
+    assert (mx.n_signatures["c2"] == 1).all() and np.allclose(mx["c2"]["BRD-004"], lib.read(list(hi)).iloc[:, 0])
+    each = lib.compound_matrix(times=[24], dose="each")
+    assert each["c1"].shape[1] == 26 and {"BRD-004|1uM", "BRD-004|10uM"} <= set(each["c1"].columns) and set(each.compounds.loc[["BRD-004|1uM", "BRD-004|10uM"], "dose"]) == {1.0, 10.0}
+    both = lib.compound_matrix(times=None)                                          # two times: the time is part of the key
+    assert {"BRD-004|24h", "BRD-001|6h"} <= set(both["c1"].columns) and both["c1"].shape[1] == 25
+    small = lib.compound_matrix(times=[24], size=1)                                 # a compound is never split between reads
+    assert np.allclose(small["c3"], cm["c3"])
+    assert lib.compound_matrix(times=[24], lineage="breast").cells == ["c1", "c2"] and lib.compound_matrix(cells=["c4"], times=[24]).cells == ["c4"]
+    assert cm.compounds.loc["BRD-002", "moa"] == "HDAC inhibitor" and cm.compounds.loc["BRD-002", "compound"] == "drug2" and cm.compounds["time"].eq(24).all()
+    st = cm.stack()
+    assert st.shape == (len(lib.genes), 4 * 13) and "c1|BRD-000" in st.columns and "c1" in repr(cm)
+    with pytest.raises(ValueError, match="at least 3"):
+        lib.compound_matrix(times=[24], min_signatures=3)
+    with pytest.raises(ValueError, match="No compound signatures"):
+        lib.compound_matrix(cells=["nope"])
+    with pytest.raises(ValueError, match="dose must"):
+        lib.compound_matrix(dose="x")
+    # the matrices go straight into aREA
+    reg = pr.area_nes(cm["c1"], lib_net_regulon(world) , minsize=25)
+    assert reg.shape[1] == 13
+
+
+def lib_net_regulon(world):
+    nets = world[2]                                                                    # dict name -> long regulon
+    return next(iter(nets.values()))
