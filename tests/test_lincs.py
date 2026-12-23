@@ -279,7 +279,7 @@ def test_perturbed_by(world, tmp_path):
 
 def test_tf_in_compounds_and_moa_enrichment(world):
     lib, net, *_ = world
-    res = pr.tf_in_compounds(lib, "T1", net, min_cells=3)
+    res = pr.tf_in_compounds(lib, "T1", net, times=None, min_cells=3)                      # all times (the default is 24 h)
     t = res.table
     assert {"pert_id", "compound", "moa", "target", "z", "p", "q"} <= set(t.columns)
     top_up, top_down = set(res.up(5)["pert_id"]), set(res.down(3)["pert_id"])
@@ -294,7 +294,7 @@ def test_tf_in_compounds_and_moa_enrichment(world):
     assert set(tgt["term"]) == {"HDAC1", "HDAC2"}
     sel = pr.tf_in_compounds(lib, "T1", net, times=[24], min_cells=2)
     assert set(sel.table["pert_id"]) <= {f"BRD-{c:03d}" for c in range(25) if c % 2 == 0}
-    br = pr.tf_in_compounds(lib, "T1", net, lineage="breast", min_cells=2)
+    br = pr.tf_in_compounds(lib, "T1", net, lineage="breast", times=None, min_cells=2)
     assert br.table["n_cells"].max() == 2
     with pytest.raises(ValueError, match="No compound signatures"):
         pr.tf_in_compounds(lib, "T1", net, cells=["nope"])
@@ -312,7 +312,7 @@ def test_siginfo_variants_quality_and_file_reading(world, tmp_path):
     real_like.loc[real_like.index[:3], "pert_type"] = "ctl_vector"                  # signatures in a file that are no perturbation of the kind
     path = tmp_path / "siginfo.txt"
     real_like.to_csv(path, sep="\t", index=False)
-    lib = pr.LincsLibrary(path, geneinfo, cellinfo=cellinfo, **files)                # read from a file, only the needed columns
+    lib = pr.LincsLibrary(path, geneinfo, cellinfo=cellinfo, qc_pass=False, **files)  # read from a file, only the needed columns; every signature kept
     assert "junk_column" not in lib.sig.columns and "qc_pass" in lib.sig.columns and (lib.sig["pert"] != "nan").all()
     full = pr.LincsLibrary(siginfo, geneinfo, **files)
     assert len(lib.sig) == len(full.sig) - 3                                         # the control rows are dropped
@@ -511,3 +511,51 @@ def test_compound_matrix_per_cell_line(world):
 def lib_net_regulon(world):
     nets = world[2]                                                                    # dict name -> long regulon
     return next(iter(nets.values()))
+
+
+def test_compound_defaults_to_24_hours_and_compound_activity_matrices(world):
+    lib, net, *_ = world
+    d = pr.tf_in_compounds(lib, "T1", net, min_cells=2)                                  # default: 24 h only (even drugs)
+    assert set(d.table["pert_id"]) <= {f"BRD-{c:03d}" for c in range(0, 25, 2)}
+    assert d.table.set_index("pert_id").loc["BRD-002", "n_signatures"] == 8
+    ca = lib.compound_activity(net)                                                      # regulators x compounds per cell line, 24 h, median over the two doses
+    assert ca.cells == CELLS and ca.meta["rows"] == "regulators" and set(ca["c1"].index) == set(net.regulators()) and ca["c1"].shape[1] == 13
+    sel = lib.signatures("cp", cell="c3", compound="drug4", times=[24])
+    A = lib.activity(list(sel.index), net)
+    assert len(sel) == 2 and np.allclose(ca["c3"]["BRD-004"], A.median(axis=1).reindex(ca["c3"].index), atol=1e-5)
+    assert (ca.n_signatures["c3"] == 2).all() and "regulators" in repr(ca)
+    sub = lib.compound_activity(net, cells=["c1"], regulators=["T1"], size=1)            # one regulator, one cell line; small reads
+    assert sub.cells == ["c1"] and list(sub["c1"].index) == ["T1"] and np.allclose(sub["c1"].loc["T1"], ca["c1"].loc["T1"], atol=1e-5)
+    # the z across the compounds of the line is what tf_in_compounds standardises (per cell line and time): same ranking of the compounds
+    z = ca.zscore()["c1"].loc["T1"]
+    assert np.isclose(z.mean(), 0, atol=1e-6) and z.idxmax() in {f"BRD-{c:03d}" for c in range(0, 5, 2)} and z.idxmin() in {"BRD-006"}
+    both = lib.compound_activity(net, times=None, regulators=["T1"])                     # more than one time: the time is part of the key
+    assert {"BRD-002|24h", "BRD-001|6h"} <= set(both["c1"].columns)
+    with pytest.raises(ValueError, match="how must"):
+        lib.compound_activity(net, how="x")
+    # effect_concordance: "auto" = 24 h for compounds
+    r = pr.effect_concordance(lib, "T0", "T1", net, kind="cp", n_random=1, n_matched=1, min_cells=1)
+    assert r.n >= 10
+
+
+def test_standard_quality_filter_is_applied_when_the_library_is_built(world, tmp_path):
+    _, _, _, _, tmp, (files, siginfo, geneinfo, cellinfo, comp) = world
+    si = siginfo.copy()
+    si["qc_pass"] = np.where(si.index % 5 == 0, 0, 1)
+    si.loc[si.index[1], "qc_pass"] = 2                                                  # the beta files hold a few 2 and 3 (knockouts)
+    kept = pr.LincsLibrary(si, geneinfo, cellinfo=cellinfo, qc_pass=False, **files)
+    std = pr.LincsLibrary(si, geneinfo, cellinfo=cellinfo, **files)                      # the standard (qc_pass > 0): failing signatures (0) never enter, 1-3 do
+    assert len(std.sig) < len(kept.sig) and (std.sig["qc_pass"] > 0).all() and 2 in set(std.sig["qc_pass"]) and set(std.sig.index) <= set(kept.sig.index)
+    assert len(std.signatures("xpr")) == len(std.signatures("xpr", qc_pass=True))
+    rep = std.qc_report
+    assert rep.loc["xpr", "n_total"] == len(kept.signatures("xpr")) and rep.loc["xpr", "n_passed"] == len(std.signatures("xpr"))
+    assert (rep["n_excluded"] == rep["n_total"] - rep["n_passed"]).all() and 0 < rep.loc["xpr", "share_passed"] < 1
+    assert std.qc_by_cell[("n_total", "xpr")].sum() == rep.loc["xpr", "n_total"] and "excluded" in repr(std) and "filter off" in repr(kept)
+    gone = kept.sig.index.difference(std.sig.index)[0]
+    assert kept.sig.loc[gone, "qc_pass"] == 0
+    with pytest.raises(ValueError, match="Unknown signature"):
+        std.read([gone])                                                                  # excluded signatures are not readable
+    strict = pr.LincsLibrary(si, geneinfo, cellinfo=cellinfo, qc_min=2, **files)         # a stricter threshold keeps only the 2
+    assert len(strict.sig) == 1 and (strict.sig["qc_pass"] == 2).all()
+    nofilter = pr.LincsLibrary(siginfo, geneinfo, **files)                               # no qc column: nothing to filter, no report
+    assert nofilter.qc_report is None and len(nofilter.sig) == len(kept.sig)

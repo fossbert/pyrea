@@ -221,3 +221,39 @@ are the lower levels, not part of the download. Replicates, doses and plates of 
 `"max"` takes the highest dose of every compound in the cell line, `"each"` makes a column per compound and dose (`BRD-K...|10uM`); with several times in the selection the time is part of the column key
 (`BRD-K...|24h`). The cell lines are never pooled: effects are cell-line specific. `min_signatures` leaves out sparse columns; `size` limits the signatures read at a time (~50 KB each; a compound is never split
 between reads).
+
+## The compound activity matrix: `compound_activity`, and 24 h as the default
+
+```python
+ca = lib.compound_activity(net_stad, lineage="stomach", n_jobs=6)    # per cell line: regulators x compounds, NES (aREA), median over doses / replicates
+ca["AGS"]                                                           # DataFrame regulators x compounds (columns: BRD-K... ids); ca.compounds has name / moa / target
+ca.zscore()["AGS"]                                                  # every regulator standardised across the compounds of the cell line (what tf_in_compounds ranks)
+lib.compound_activity(net, cells=["AGS", "IM95"], regulators=["ZCCHC24", "ZEB1"])      # a few regulators: seconds
+```
+
+The simple matrix of this page: for each cell line one table regulators x compounds. The NES of every signature is computed with aREA (all networks integrated like metaVIPER), then the signatures of a compound in a cell line (all doses,
+replicates, plates) are summarised by the **median**; the cell lines are not pooled. Selection and `dose` / `how` / `min_signatures` as in `compound_matrix`. All compound functions
+(`tf_in_compounds`, `compound_matrix`, `compound_activity`, `compound_targets`, `module_compounds`, and `effect_concordance` for compounds) use **24 h by default** (`times=None` = all times; with several times the signatures of a
+compound at different times are pooled in one median in `tf_in_compounds`, the time is part of the column key in `compound_matrix` / `compound_activity`). Reason: in five cell lines with 6 h and 24 h signatures
+the time explains almost none of the variance of the NES of a compound within a cell line (a global shift ~0, compound-specific time effects 2-6 %), the dose trend 5-14 % of the variance within compound and time,
+and identical conditions (same compound, time and dose) agree only with r ~ 0.2-0.4 (ZCCHC24 0.26-0.44).
+
+
+## Standard quality filter
+
+`LincsLibrary(...)` removes the signatures that did not pass the CLUE quality control (`qc_pass`) **when the library is built**; nothing downstream (selections, activity, scans, caches, `compound_matrix`, ...) ever sees them.
+
+```python
+lib = pr.LincsLibrary(...)                 # qc_pass=True: keeps qc_pass > 0   -> repr shows the number of excluded signatures
+lib.qc_report                              # per kind: n_total, n_passed, n_excluded, share_passed
+lib.qc_by_cell                             # the same per cell line
+pr.LincsLibrary(..., qc_pass=False)        # keep everything (signatures(qc_pass=True) still filters per call)
+pr.LincsLibrary(..., qc_min=2)             # a stricter threshold (default qc_min=1, i.e. qc_pass > 0)
+```
+
+In the beta files (895 332 perturbation signatures) 75 % pass with the standard filter `qc_pass > 0`: compounds 70.8 % (510 270 of 720 216), overexpression 75.0 % (25 632 of 34 171), knockouts 95.0 % (133 876 of 140 945).
+`qc_pass` is 0 (failed) or 1 (passed) for compounds and overexpression. Knockouts also hold 1 884 signatures with 2 and 1 840 with 3, only in LCLC103H and HCC1806. They are **not failures**: all of them are `is_hiq`, and their replicate correlation
+(`cc_q75`, median 0.30-0.31) and TAS (0.18) are higher than those of the passed signatures with 1 (0.21 / 0.15) and the failed ones with 0 (0.17 / 0.13), which is why they are kept: the filter is simply `qc_pass > 0`. (The
+Qcodes -1 to 3 of the dpeak peak calling of the L1000 assay describe single measurements, not these signature-level codes; a mapping between the two is not documented in the files.)
+The stomach lines: AGS 10 227 of 10 643 knockouts and 532 of 708 compounds, IM95 332 of 361, MKN-45 317 of 361 (no 2 or 3 among them). The selection of the analyses so far (`qc_pass == 1` per call) is the same for all lines except LCLC103H and HCC1806
+(knockouts); caches of scans that include those two lines (all-line knockout scans) are computed again once, everything else stays valid. Without a `qc_pass` column in `siginfo` nothing is filtered (`qc_report` is `None`).
