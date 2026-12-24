@@ -1,0 +1,266 @@
+"""Does a compound invert a module of regulators? (OncoTreat-style analysis; Alvarez et al., Nat Genet 2018, Mundi et al., Cancer Discov 2023)
+
+A **module** is a set of the most activated (``up``) and most inactivated (``down``) regulators of a tumour state, e.g. the 25 + 25 regulators of the poor-survival /
+EMT state (:func:`make_module`). A compound **inverts** the module if, in its protein activity signature (the NES of all regulators, :meth:`pyrea.LincsLibrary.compound_activity`),
+the activated regulators are inactivated and the inactivated ones activated. This is tested with aREA, the module acting as a signed regulon (+1 for the activated,
+-1 for the inactivated regulators): a **negative NES means inversion** (positive: the compound mimics the state).
+
+The statistics follow the papers where they say what they do: the significance is computed **per condition** (compound x dose x replicate) and **integrated with Stouffer's method over
+concentrations and replicates** (Alvarez 2018), the cell lines are summarised with the CMap maximum-quantile statistic (Subramanian 2017) or the Stouffer / Fisher style integration of Mundi 2023.
+The analytic aREA p-values assume independent regulators, which the correlated regulators of a network violate (the NES of random regulator sets spread with an SD of ~2 instead of 1 in LINCS).
+Two empirical corrections are offered: ``z`` standardises the NES against **random modules of the same size** drawn from the same signature (a module of strongly coupled regulators, like the EMT
+candidates, varies far more between signatures than a random set: its z then has an SD of 3 and 40 % of the signatures reach p < 0.05), and ``z_rel`` against the **other signatures of the same cell
+line and time** (the standardisation of all other compound functions of pyrea; the default for the integration over compounds, ``null="signatures"``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Mapping, Optional, Sequence, Union
+
+import numpy as np
+import pandas as pd
+from scipy.stats import norm
+
+from .area_numpy import _nes_of, rank_transform
+from .lincs import LincsLibrary, LincsNetworks, RankedEffects, _bh, _stat_matrix, _summary_p
+
+__all__ = ["Module", "make_module", "module_reversal", "reversal_compounds", "ReversalResult", "module_fidelity"]
+
+
+@dataclass
+class Module:
+    """The most activated (``up``) and most inactivated (``down``) regulators of a state. ``scores``: the combined score of every candidate (the ranking the module was taken
+    from), ``sources``: the individual lists, ``meta``: how it was made. ``regulon()`` is the module as a signed regulon for aREA."""
+
+    up: list
+    down: list
+    scores: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
+    sources: Optional[pd.DataFrame] = None
+    meta: dict = field(default_factory=dict)
+
+    @property
+    def regulators(self) -> list:
+        return list(self.up) + list(self.down)
+
+    def regulon(self) -> pd.DataFrame:
+        return pd.DataFrame({"source": "module", "target": self.regulators, "mor": [1.0] * len(self.up) + [-1.0] * len(self.down), "likelihood": 1.0})
+
+    def __repr__(self) -> str:
+        return f"Module({len(self.up)} up, {len(self.down)} down; up: {', '.join(self.up[:4])}{'...' if len(self.up) > 4 else ''}; down: {', '.join(self.down[:4])}{'...' if len(self.down) > 4 else ''})"
+
+
+def make_module(scores: "pd.Series | pd.DataFrame | Mapping[str, pd.Series]", n_up: int = 25, n_down: int = 25, regulators: Optional[Sequence[str]] = None,
+                require_same_sign: bool = True, min_lists: Optional[int] = None) -> Module:
+    """The module of the ``n_up`` most positive and ``n_down`` most negative regulators of a ranking.
+
+    Parameters
+    ----------
+    scores : Series (regulator -> score), DataFrame (regulators x lists) or dict name -> Series
+        One ranking (e.g. NES of the EMT subtype against the rest) or several (e.g. msVIPER of the EMT subtype and the aREA of the survival signature). Several lists are
+        combined per regulator by Stouffer's method (sum of the scores over the lists present / sqrt(number of lists present)).
+    n_up, n_down : int
+        Size of the module (the papers use 25 + 25; the result is stable for 10-200).
+    regulators : sequence of str, optional
+        Only these regulators can enter (those with a usable regulon in the network used for the compounds, e.g. ``net.regulators()``).
+    require_same_sign : bool
+        With several lists: a regulator needs the same sign in all lists it appears in (an inconsistent regulator cannot enter).
+    min_lists : int, optional
+        A regulator must be present in at least this many lists (default: all).
+    """
+    df = pd.DataFrame(dict(scores)) if isinstance(scores, Mapping) else (scores.to_frame("score") if isinstance(scores, pd.Series) else scores.copy())
+    df = df.apply(pd.to_numeric, errors="coerce")
+    df.index = df.index.astype(str)
+    if regulators is not None:
+        df = df.loc[df.index.intersection(list(map(str, regulators)))]
+    k = df.notna().sum(axis=1)
+    need = df.shape[1] if min_lists is None else int(min_lists)
+    df = df[k >= need]
+    if require_same_sign and df.shape[1] > 1:
+        sg = np.sign(df)
+        df = df[sg.max(axis=1) == sg.min(axis=1)]                              # all lists that have the regulator agree on the sign
+    n = df.notna().sum(axis=1)
+    comb = (df.sum(axis=1, skipna=True) / np.sqrt(n.replace(0, np.nan))).dropna().sort_values()
+    up = list(comb[comb > 0].tail(n_up).index[::-1])
+    down = list(comb[comb < 0].head(n_down).index)
+    if len(up) < n_up or len(down) < n_down:
+        import warnings
+        warnings.warn(f"The ranking offers {len(up)} positive and {len(down)} negative regulators (asked for {n_up} + {n_down})")
+    return Module(up, down, comb[::-1], df if df.shape[1] > 1 else None, {"n_up": n_up, "n_down": n_down, "lists": list(df.columns), "require_same_sign": require_same_sign})
+
+
+def _random_nes(t1, t2, rows: np.ndarray, n_up: int, n_down: int, n_random: int, rng) -> np.ndarray:
+    out = np.empty((n_random, t2.shape[1]))
+    mor = np.r_[np.ones(n_up), -np.ones(n_down)]
+    lik = np.ones(n_up + n_down)
+    for r in range(n_random):
+        idx = rng.choice(rows, size=n_up + n_down, replace=False)
+        out[r] = _nes_of(t1, t2, idx.astype(np.int32), mor, lik)
+    return out
+
+
+def module_reversal(signatures: pd.DataFrame, module: Module, n_random: int = 1000, seed: int = 0, min_present: int = 2) -> pd.DataFrame:
+    """aREA of the module on protein activity signatures: ``signatures`` is regulators x signatures (e.g. NES of all regulators per compound).
+
+    Returns one row per signature: ``nes`` (negative: the signature inverts the module, positive: it mimics it), ``z`` the NES standardised against ``n_random`` random modules of
+    the same size (drawn from the other regulators of the signature), ``p_inversion`` (one-sided empirical p of an NES at least as negative), ``p_mimic``, ``p_analytic`` (aREA,
+    one-sided inversion), ``n_up`` / ``n_down`` (module regulators present). Regulators with a missing value in any signature are left out.
+    """
+    A = signatures.dropna(axis=0, how="any")
+    A = A.loc[~A.index.duplicated()]
+    names = pd.Index(A.index.astype(str))
+    pos = pd.Series(np.arange(len(names)), index=names)
+    up = [g for g in module.up if g in pos.index]
+    dn = [g for g in module.down if g in pos.index]
+    if len(up) + len(dn) < min_present:
+        raise ValueError(f"Only {len(up) + len(dn)} of the module regulators are in the signatures (min_present={min_present})")
+    t1, t2 = rank_transform(A.to_numpy())
+    idx = pos[up + dn].to_numpy().astype(np.int32)
+    mor = np.r_[np.ones(len(up)), -np.ones(len(dn))]
+    nes = _nes_of(t1, t2, idx, mor, np.ones(len(idx)))
+    others = np.setdiff1d(np.arange(len(names)), idx)
+    if len(others) < len(idx):
+        raise ValueError("Too few other regulators for random modules")
+    out = pd.DataFrame({"nes": nes, "n_up": len(up), "n_down": len(dn)}, index=A.columns)
+    out["p_analytic"] = norm.cdf(nes)
+    if n_random and n_random > 0:
+        null = _random_nes(t1, t2, others, len(up), len(dn), int(n_random), np.random.default_rng(seed))
+        sd = null.std(axis=0, ddof=1)
+        out["z"] = (nes - null.mean(axis=0)) / np.where(sd > 0, sd, np.nan)
+        out["p_inversion"] = (1 + (null <= nes[None, :]).sum(axis=0)) / (n_random + 1)
+        out["p_mimic"] = (1 + (null >= nes[None, :]).sum(axis=0)) / (n_random + 1)
+    else:
+        out["z"] = nes
+        out["p_inversion"] = out["p_analytic"]
+        out["p_mimic"] = 1 - out["p_analytic"]
+    return out
+
+
+@dataclass
+class ReversalResult:
+    """Result of :func:`reversal_compounds`: ``table`` (one row per compound, or per compound and dose with ``dose="each"``; ``z`` negative = inversion, ``p`` the p of the integrated
+    statistic, ``q`` Benjamini-Hochberg, ``n_cells``, ``n_signatures``, ``frac_inverting`` = share of the signatures with a negative module NES), ``by_cell`` (compound x cell line),
+    ``by_signature`` (every signature), ``module`` and ``meta``."""
+
+    table: pd.DataFrame
+    by_cell: pd.DataFrame
+    by_signature: pd.DataFrame
+    module: Module
+    meta: dict = field(default_factory=dict)
+
+    def __repr__(self) -> str:
+        return f"ReversalResult({len(self.table)} compounds; {self.meta.get('n_signatures')} signatures; cells {self.meta.get('cells')}; dose={self.meta.get('dose')}, integrate={self.meta.get('integrate')})"
+
+    def top(self, n: int = 20, direction: str = "inversion") -> pd.DataFrame:
+        """The ``n`` compounds that invert the module most (``direction="mimic"``: that mimic it most)."""
+        return self.table.sort_values("z", ascending=(direction == "inversion")).head(n).reset_index(drop=True)
+
+    def effects(self) -> RankedEffects:
+        """The table as :class:`RankedEffects` (``down()`` = strongest inversion) for :func:`pyrea.compound_set_enrichment`."""
+        return RankedEffects(self.table.copy(), {"what": "compounds inverting the module", "summary": self.meta.get("summary")})
+
+
+def _stouffer(z: np.ndarray, w: Optional[np.ndarray] = None) -> float:
+    z = np.asarray(z, dtype=float)
+    ok = np.isfinite(z)
+    if not ok.any():
+        return np.nan
+    w = np.ones(ok.sum()) if w is None else np.asarray(w, dtype=float)[ok]
+    return float((w * z[ok]).sum() / np.sqrt((w ** 2).sum()))
+
+
+def reversal_compounds(lib: LincsLibrary, networks: LincsNetworks, module: Module, cells: "str | Sequence[str] | None" = None,
+                       lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None,
+                       dose: str = "pool", integrate: str = "stouffer", summary: str = "maxquantile", weight: Optional[str] = None,
+                       null: str = "signatures", n_random: int = 1000, min_cells: int = 1, regulators: Optional[Sequence[str]] = None, size: int = 1500, n_jobs: int = 1,
+                       seed: int = 0, qc_pass: bool = True) -> ReversalResult:
+    """Which compounds invert the module in the chosen cell lines?
+
+    For every compound signature the protein activity of all regulators (aREA over the networks) is tested against the module (:func:`module_reversal`); the standardised
+    result ``z`` (negative = inversion) of the signatures is integrated
+
+    1. **within a cell line** over the doses and replicates of a compound (``integrate="stouffer"``, default: Stouffer's method as in Alvarez 2018, ``sum(w z) / sqrt(sum(w^2))``;
+       ``"median"``: the median), optionally weighted by the signature strength (``weight="ss"``, :meth:`~pyrea.LincsLibrary.signature_strength`; the weaker a signature, the less it counts);
+    2. **over the cell lines** with ``summary`` (CMap maximum-quantile statistic by default; ``"stouffer"``).
+
+    ``dose``: ``"pool"`` all doses of a compound go into step 1; ``"min"`` / ``"max"`` only the lowest / highest dose of the compound in the cell line; ``"each"`` every dose is its own row
+    (no integration over doses; the table has a ``dose`` column). ``times`` as in the other compound functions (24 h by default). ``null``: ``"signatures"`` (default)
+    integrates ``z_rel``, the module NES standardised against the other signatures of the same cell line and time; ``"random_modules"`` integrates ``z``, the NES standardised against ``n_random``
+    random modules of the same size (see the module docstring: too narrow for a coherent module).
+    The module regulators must be regulators of ``networks`` (``module.regulators`` vs ``networks.regulators()``): all regulators of the networks form the ranking (``regulators`` limits it).
+    """
+    if dose not in ("pool", "min", "max", "each"):
+        raise ValueError("dose must be 'pool', 'min', 'max' or 'each'")
+    if integrate not in ("stouffer", "median"):
+        raise ValueError("integrate must be 'stouffer' or 'median'")
+    if weight not in (None, "ss"):
+        raise ValueError("weight must be None or 'ss'")
+    if null not in ("signatures", "random_modules"):
+        raise ValueError("null must be 'signatures' or 'random_modules'")
+    if null == "random_modules" and not n_random:
+        raise ValueError("null='random_modules' needs n_random > 0")
+    sel = lib.signatures("cp", cell=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose, qc_pass=qc_pass)
+    if sel.empty:
+        raise ValueError("No compound signatures for this selection")
+    sel = sel.assign(pid=(sel["pert_id"] if "pert_id" in sel else sel["pert"]).astype(str))
+    parts = []
+    ids_all = list(sel.index)
+    for a in range(0, len(ids_all), size):
+        ids = ids_all[a:a + size]
+        A = lib.activity(ids, networks, regulators=regulators, n_jobs=n_jobs)
+        r = module_reversal(A, module, n_random=n_random, seed=seed)
+        parts.append(r)
+    sig = pd.concat(parts).loc[ids_all]
+    sig = sig.join(sel[["pid", "cell", "time", "dose"]])
+    grp = sig.groupby(["cell", "time"], dropna=False)["nes"]
+    sig["z_rel"] = (sig["nes"] - grp.transform("mean")) / grp.transform("std").replace(0, np.nan)
+    zcol = "z_rel" if null == "signatures" else "z"
+    if weight == "ss":
+        ss = lib.signature_strength(ids_all)["ss"]
+        sig["w"] = ss.reindex(sig.index).clip(lower=1).to_numpy()
+    else:
+        sig["w"] = 1.0
+    if dose in ("min", "max"):
+        ref = sig.groupby(["cell", "pid"])["dose"].transform("min" if dose == "min" else "max")
+        use = sig[(sig["dose"] == ref) | (sig["dose"].isna() & ref.isna())]
+    else:
+        use = sig
+    keys = ["cell", "pid"] + (["dose"] if dose == "each" else [])
+    rows = []
+    for key, g in use.groupby(keys, dropna=False):
+        zc = _stouffer(g[zcol].to_numpy(), g["w"].to_numpy()) if integrate == "stouffer" else float(np.nanmedian(g[zcol].to_numpy()))
+        rows.append(dict(zip(keys, key if isinstance(key, tuple) else (key,)), z=zc, n_signatures=len(g), frac_inverting=float((g["nes"] < 0).mean()),
+                         doses=",".join(f"{d:g}" for d in sorted(g["dose"].dropna().unique()))))
+    bycell = pd.DataFrame(rows)
+    gkeys = ["pid"] + (["dose"] if dose == "each" else [])
+    M = bycell.pivot_table(index=gkeys, columns="cell", values="z")
+    stat, k = _stat_matrix(M.to_numpy(), summary)
+    tab = pd.DataFrame({"z": stat, "z_stouffer": _stat_matrix(M.to_numpy(), "stouffer")[0], "z_median": M.median(axis=1).to_numpy(), "n_cells": k}, index=M.index)
+    tab["p"] = _summary_p(stat, k, bycell["z"].to_numpy(), summary)
+    agg = bycell.groupby(gkeys).agg(n_signatures=("n_signatures", "sum"), frac_inverting=("frac_inverting", "mean"))
+    tab = tab.join(agg)
+    tab = tab[tab["n_cells"] >= min_cells].reset_index()
+    tab["q"] = _bh(tab["p"].to_numpy())
+    info = lib.compound_info(tab["pid"])
+    tab.insert(1, "compound", info["cmap_name"].to_numpy())
+    tab["moa"], tab["target"] = info["moa"].to_numpy(), info["target"].to_numpy()
+    tab = tab.rename(columns={"pid": "pert_id"}).sort_values("z").reset_index(drop=True)
+    bycell = bycell.rename(columns={"pid": "pert_id"})
+    bycell.insert(1, "compound", lib.compound_info(bycell["pert_id"])["cmap_name"].to_numpy())
+    sig = sig.rename(columns={"pid": "pert_id"})
+    meta = {"dose": dose, "integrate": integrate, "summary": summary, "weight": weight, "null": null, "times": None if times is None else list(times), "n_random": n_random,
+            "n_signatures": len(sig), "cells": sorted(sel["cell"].unique()), "module": repr(module)}
+    return ReversalResult(tab, bycell, sig.reset_index(names="sig_id"), module, meta)
+
+
+def module_fidelity(module: Module, activity: pd.DataFrame, reference: Optional[Sequence[str]] = None, n_random: int = 1000, seed: int = 0) -> pd.DataFrame:
+    """Does a cell line (or tumour) carry the module in its baseline activity (OncoMatch, Mundi 2023)? ``activity`` is regulators x lines (NES, e.g. :func:`pyrea.cell_line_activity`);
+    every regulator is turned into a differential activity (z across ``reference`` columns, default: all columns) and the module is tested with aREA. Returns one row per line:
+    ``nes`` (positive: the line has the state of the module), ``z`` (against random modules), ``p_same`` (one-sided empirical p of the same state), ``p_analytic``, sorted by ``nes``."""
+    ref = activity if reference is None else activity[list(reference)]
+    mu, sd = ref.mean(axis=1), ref.std(axis=1).replace(0, np.nan)
+    D = activity.sub(mu, axis=0).div(sd, axis=0)
+    r = module_reversal(D, module, n_random=n_random, seed=seed)
+    out = r.rename(columns={"p_mimic": "p_same", "p_inversion": "p_opposite"})
+    out["p_analytic"] = 1 - out["p_analytic"]                           # one-sided: the line has the state of the module
+    return out.sort_values("nes", ascending=False)

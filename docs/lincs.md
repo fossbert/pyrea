@@ -287,3 +287,31 @@ ss[["cell", "dose", "nsample", "ss", "ss_file", "cc_q75", "tas", "tas_file"]]
 (`sqrt(ss * cc_q75 / 978)`, where `cc_q75`, the replicate correlation, is known). It also exists where the file has none: the gastric lines (project `ASG`) have `nsample = 1` (single measurements, no replicate consensus) and
 `ss_ngene`, `tas`, `cc_q75` of 0, so `tas` is NaN there while `ss` is defined. In the gastric lines (24 h) the median `ss` is 38 [10th-90th percentile 16-291] against 114 [59-398] in the five core lines, and it rises with the dose
 (median 26-35 at 0.12 uM, 35-42 at 1.11 uM, 67-100 at 10 uM): at the lowest dose many signatures are barely active. CMap calls a signature transcriptionally active at TAS >= 0.2.
+
+## Does a compound invert a module? OncoTreat-style reversal (`make_module`, `reversal_compounds`)
+
+After OncoTreat (Alvarez et al., Nat Genet 2018; Mundi et al., Cancer Discov 2023): a **module** of the 25 most activated and the 25 most inactivated regulators of a state (here: poor survival and EMT) is tested against the protein activity
+signature of every compound; a compound **inverts** the module when the activated regulators are inactivated and the inactivated ones activated. The test is aREA with the module as a signed regulon (+1 activated, -1 inactivated);
+**negative NES = inversion**, positive = the compound mimics the state.
+
+```python
+mod = pr.make_module({"emt": nes_emt, "survival": nes_surv}, n_up=25, n_down=25, regulators=net.regulators())    # two rankings -> one module
+res = pr.reversal_compounds(lib, net_stad, mod, lineage="stomach")                  # 24 h, all doses pooled, Stouffer within the line, CMap statistic over the lines
+res.top(15)                                                                         # most inverting (z < 0); res.top(15, "mimic"): the compounds that mimic the state
+res.by_cell, res.by_signature                                                        # per cell line, per signature (nes, z, z_rel, p_inversion, p_mimic, ...)
+pr.compound_set_enrichment(res.effects(), top=30, direction="down")                  # mechanisms among the most inverting
+pr.module_fidelity(mod, act_dm)                                                      # which cell lines carry the module at baseline (OncoMatch)?
+```
+
+- **`make_module`** takes one ranking (Series) or several (dict / DataFrame, e.g. the msVIPER NES of the EMT subtype against the rest across cohorts and the aREA of the Cox z-scores of the survival signature). Several lists are combined per regulator with Stouffer's
+  method, a regulator needs the same sign in all lists (`require_same_sign`) and is only taken if it has a usable regulon in the network (`regulators=`). The papers use 25 + 25 (stable for 10 to 200).
+- **`module_reversal(signatures, module)`** is the core (regulators x signatures in, one row per signature out): `nes`, `z` (against random modules of the same size), `p_inversion`, `p_mimic`, `p_analytic`.
+- **`reversal_compounds`** follows the papers: the result is computed **per condition** (signature of a compound at a dose in a cell line) and **integrated with Stouffer's method over doses and replicates** (Alvarez 2018; `integrate="median"` for the median;
+  `weight="ss"` weights the signatures by their strength, see `signature_strength`), then over the cell lines with the CMap maximum-quantile statistic (`summary`). `dose="pool"` (default) uses all doses, `"min"` / `"max"` the lowest / highest of each
+  compound and cell line, `"each"` gives one row per compound and dose.
+- **Null:** the NES of a module of strongly coupled regulators varies between signatures much more than that of random regulator sets (EMT candidates: SD of the random-module z is 3.2 and 40 % of the signatures reach p < 0.05), so the default
+  standardises the module NES against the other signatures of the same cell line and time (`z_rel`, `null="signatures"`, as in all other compound functions); `null="random_modules"` uses the random modules.
+- **`module_fidelity`**: aREA of the module on the differential activity of cell lines or tumours (every regulator standardised across the lines): which lines carry the state, and are therefore suitable to test an inversion. The three gastric lines of LINCS are
+  G-INT lines with low activity of the EMT candidates (module rank 78, 101 and 137 of 137 lines), where an inversion is hardly testable.
+- **Example** (gastric lines AGS, IM95, MKN45, STAD network, a module of the ten EMT candidates up and ten epithelial regulators down): 825 signatures, 119 compounds; the most inverting are quizartinib (z -2.0), moxifloxacin, selumetinib, azathioprine, orciprenaline
+  (q >= 0.54), the most mimicking panobinostat (z 2.8, q 0.035) and the HDAC inhibitor entinostat (z 2.2); the ranking from the lowest dose agrees with the pooled one with Spearman 0.68, from the highest dose with 0.76; the weighting by signature strength with 0.94.

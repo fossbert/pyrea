@@ -28,6 +28,7 @@ from .lincs import (LincsLibrary, LincsNetworks, RankedEffects, TfResponse, tf_r
                     perturbation_specificity, tf_in_compounds, compound_set_enrichment, DEFAULT_LINEAGE_MAP, effect_concordance, EffectConcordance, scan_regulators, module_score, module_effects, module_compounds, compound_targets, CompoundMatrices, signature_strength)
 from .estimate import read_estimate, import_estimate, ESTIMATE_COHORTS
 from .prism import PrismData, read_prism_primary, read_prism_secondary
+from .reversal import Module, make_module, module_reversal, reversal_compounds, ReversalResult, module_fidelity
 from .depmap import DepMap, match_lincs_models, cell_line_activity
 from .feature_association import activity_associations
 from .activity_specificity_multi import activity_specificity_across_cohorts, MultiActivity, tcga_sample_id
