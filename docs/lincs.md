@@ -304,7 +304,11 @@ pr.module_fidelity(mod, act_dm)                                                 
 ```
 
 - **`make_module`** takes one ranking (Series) or several (dict / DataFrame, e.g. the msVIPER NES of the EMT subtype against the rest across cohorts and the aREA of the Cox z-scores of the survival signature). Several lists are combined per regulator with Stouffer's
-  method, a regulator needs the same sign in all lists (`require_same_sign`) and is only taken if it has a usable regulon in the network (`regulators=`). The papers use 25 + 25 (stable for 10 to 200).
+  method, a regulator needs the same sign in all lists (`require_same_sign`) and is only taken if it has a usable regulon in the network (`regulators=`). The papers use 25 + 25 (stable for 10 to 200). msVIPER scores of different analyses are not on one scale (a
+  survival analysis with 1 371 regulators: NES -9 to +13; a small subtype comparison: -3.4 to +3.5, saturated), and Stouffer's sum would then be decided by the wide list: `scale="rank"` replaces the magnitude of each score by the normal quantile of its rank within its list
+  (sign kept), `"mad"` divides by the robust SD, `"none"` leaves the scores as given. The default `"auto"` is `"rank"` when several lists are combined and `"none"` for one ranking. With the survival and EMT-subtype lists of `msViper_Analysis_Subtypes_TCGAst.xlsx` (sheets 1 and 2, score = second-to-last column) all ten EMT candidates are in the
+  25 up regulators with every scale; the `rank` module shares 25 of 25 / 25 of 25 up / down regulators with itself and 16-17 / 13-14 with the `none` / `mad` modules; the down side holds proliferation regulators (E2F family, FOXM1, MYBL2, TOP2A: low in the
+  genomically stable subtype) next to epithelial ones (GRHL2, HNF1A, KLF5, IRF6, ELF3), which matters for what an inversion means.
 - **`module_reversal(signatures, module)`** is the core (regulators x signatures in, one row per signature out): `nes`, `z` (against random modules of the same size), `p_inversion`, `p_mimic`, `p_analytic`.
 - **`reversal_compounds`** follows the papers: the result is computed **per condition** (signature of a compound at a dose in a cell line) and **integrated with Stouffer's method over doses and replicates** (Alvarez 2018; `integrate="median"` for the median;
   `weight="ss"` weights the signatures by their strength, see `signature_strength`), then over the cell lines with the CMap maximum-quantile statistic (`summary`). `dose="pool"` (default) uses all doses, `"min"` / `"max"` the lowest / highest of each

@@ -50,8 +50,26 @@ class Module:
         return f"Module({len(self.up)} up, {len(self.down)} down; up: {', '.join(self.up[:4])}{'...' if len(self.up) > 4 else ''}; down: {', '.join(self.down[:4])}{'...' if len(self.down) > 4 else ''})"
 
 
+def _scale_lists(df: pd.DataFrame, scale: str) -> pd.DataFrame:
+    if scale == "none":
+        return df
+    out = df.copy()
+    for c in df.columns:
+        x = df[c]
+        ok = x.notna()
+        if scale == "mad":
+            sd = 1.4826 * (x[ok] - x[ok].median()).abs().median()
+            out[c] = x / sd if sd > 0 else x
+        elif scale == "rank":                                              # equalise the distribution of the magnitudes, keep the sign
+            r = x[ok].abs().rank(method="average")
+            out.loc[ok, c] = np.sign(x[ok]) * norm.ppf(0.5 + 0.5 * (r - 0.5) / ok.sum())
+        else:
+            raise ValueError("scale must be 'auto', 'none', 'mad' or 'rank'")
+    return out
+
+
 def make_module(scores: "pd.Series | pd.DataFrame | Mapping[str, pd.Series]", n_up: int = 25, n_down: int = 25, regulators: Optional[Sequence[str]] = None,
-                require_same_sign: bool = True, min_lists: Optional[int] = None) -> Module:
+                require_same_sign: bool = True, min_lists: Optional[int] = None, scale: str = "auto") -> Module:
     """The module of the ``n_up`` most positive and ``n_down`` most negative regulators of a ranking.
 
     Parameters
@@ -67,10 +85,18 @@ def make_module(scores: "pd.Series | pd.DataFrame | Mapping[str, pd.Series]", n_
         With several lists: a regulator needs the same sign in all lists it appears in (an inconsistent regulator cannot enter).
     min_lists : int, optional
         A regulator must be present in at least this many lists (default: all).
+    scale : {"auto", "none", "mad", "rank"}
+        Stouffer's method assumes that the lists are on one scale. msVIPER scores are not: the NES of a large analysis (survival, 1 371 regulators) spans -9 to +13, that of a small
+        subtype comparison only -3.4 to +3.5 (saturated), so the first list would decide the module. ``"mad"`` divides every list by its robust SD, ``"rank"`` replaces the magnitude of every score
+        by the normal quantile of its rank within the list (the sign is kept) so that all lists count equally. ``"none"``: as given. ``"auto"`` (default): ``"rank"``
+        when several lists are combined, ``"none"`` for a single ranking (where the scale does not matter for the order).
     """
     df = pd.DataFrame(dict(scores)) if isinstance(scores, Mapping) else (scores.to_frame("score") if isinstance(scores, pd.Series) else scores.copy())
     df = df.apply(pd.to_numeric, errors="coerce")
     df.index = df.index.astype(str)
+    if scale == "auto":
+        scale = "rank" if df.shape[1] > 1 else "none"
+    df = _scale_lists(df, scale)
     if regulators is not None:
         df = df.loc[df.index.intersection(list(map(str, regulators)))]
     k = df.notna().sum(axis=1)
@@ -86,7 +112,7 @@ def make_module(scores: "pd.Series | pd.DataFrame | Mapping[str, pd.Series]", n_
     if len(up) < n_up or len(down) < n_down:
         import warnings
         warnings.warn(f"The ranking offers {len(up)} positive and {len(down)} negative regulators (asked for {n_up} + {n_down})")
-    return Module(up, down, comb[::-1], df if df.shape[1] > 1 else None, {"n_up": n_up, "n_down": n_down, "lists": list(df.columns), "require_same_sign": require_same_sign})
+    return Module(up, down, comb[::-1], df if df.shape[1] > 1 else None, {"n_up": n_up, "n_down": n_down, "lists": list(df.columns), "require_same_sign": require_same_sign, "scale": scale})
 
 
 def _random_nes(t1, t2, rows: np.ndarray, n_up: int, n_down: int, n_random: int, rng) -> np.ndarray:

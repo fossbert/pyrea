@@ -9,7 +9,7 @@ from test_lincs import world, CELLS  # noqa: F401  (the synthetic LINCS library 
 def test_make_module_combines_lists_and_requires_the_same_sign():
     a = pd.Series({"A": 4.0, "B": 3.0, "C": -2.0, "D": -5.0, "E": 1.0, "F": 0.5})
     b = pd.Series({"A": 2.0, "B": -1.0, "C": -3.0, "D": -4.0, "E": 2.5, "G": 9.0})
-    m = pr.make_module({"emt": a, "surv": b}, n_up=2, n_down=2, min_lists=2)
+    m = pr.make_module({"emt": a, "surv": b}, n_up=2, n_down=2, min_lists=2, scale="none")
     assert m.up == ["A", "E"] or m.up == ["E", "A"]                                        # B has opposite signs (out), G and F only in one list
     assert set(m.up) == {"A", "E"} and set(m.down) == {"D", "C"}
     comb = (4 + 2) / np.sqrt(2)
@@ -20,7 +20,7 @@ def test_make_module_combines_lists_and_requires_the_same_sign():
     assert only.up == ["A"] and only.down == ["D"]
     with pytest.warns(UserWarning, match="asked for"):
         pr.make_module(a, n_up=10, n_down=10)
-    free = pr.make_module({"emt": a, "surv": b}, n_up=3, n_down=1, require_same_sign=False, min_lists=2)
+    free = pr.make_module({"emt": a, "surv": b}, n_up=3, n_down=1, require_same_sign=False, min_lists=2, scale="none")
     assert "B" in free.scores.index
 
 
@@ -106,3 +106,27 @@ def test_reversal_genes_knockouts_invert_and_overexpression_mimics(world):
     assert set(only.table["kind"]) == {"xpr"} and only.table["n_cells"].max() == 2
     with pytest.raises(ValueError, match="No signatures"):
         pr.reversal_genes(lib, net, mod, cells=["nope"])
+
+
+def test_make_module_scales_lists_of_different_width():
+    rng = np.random.default_rng(1)
+    regs = [f"R{i}" for i in range(400)]
+    wide = pd.Series(rng.normal(size=400) * 4, index=regs)                             # a large analysis: wide NES
+    narrow = pd.Series(np.clip(rng.normal(size=400) * 1.5, -3.5, 3.5), index=regs)    # a small one: saturated at +-3.5
+    narrow = narrow.where(narrow.index != "R0", 3.5)
+    wide["R0"] = 1.0                                                                   # top of the narrow list only
+    none = pr.make_module({"a": wide, "b": narrow}, n_up=10, n_down=10, require_same_sign=False, scale="none")
+    rk = pr.make_module({"a": wide, "b": narrow}, n_up=10, n_down=10, require_same_sign=False, scale="rank")
+    mad = pr.make_module({"a": wide, "b": narrow}, n_up=10, n_down=10, require_same_sign=False, scale="mad")
+    # without scaling the wide list decides: the module is (nearly) its own top 10; with ranks the two lists count alike
+    top_wide = set(wide.nlargest(10).index)
+    top_narrow = set(narrow.nlargest(10).index)
+    assert len(set(none.up) & top_wide) >= 6 and len(set(rk.up) & top_narrow) > len(set(none.up) & top_narrow)
+    assert rk.meta["scale"] == "rank" and len(mad.up) == 10
+    sc = pr.make_module({"a": wide, "b": narrow}, n_up=3, n_down=3, require_same_sign=False, scale="rank").scores
+    assert (sc.abs() <= np.sqrt(2) * 4).all() and np.isfinite(sc).all()
+    assert np.sign(pr.make_module(wide, n_up=3, n_down=3, scale="rank").scores["R0"]) == np.sign(1.0)         # the sign is kept
+    auto = pr.make_module({"a": wide, "b": narrow}, n_up=10, n_down=10, require_same_sign=False)                  # several lists: rank by default
+    assert auto.meta["scale"] == "rank" and auto.up == rk.up and pr.make_module(wide, n_up=3, n_down=3).meta["scale"] == "none"
+    with pytest.raises(ValueError, match="scale must"):
+        pr.make_module(wide, scale="x")
