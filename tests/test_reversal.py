@@ -89,3 +89,20 @@ def test_module_fidelity_finds_the_lines_that_carry_the_module():
     assert set(f.index[:6]) == set(act.columns[:6]) and (f["nes"].iloc[:6] > 3).all() and (f["p_same"].iloc[:6] < 0.02).all() and (f["p_same"].iloc[10:] > 0.05).mean() > 0.8
     ref = pr.module_fidelity(mod, act, reference=list(act.columns[6:]), n_random=100)
     assert ref["nes"].iloc[:6].min() > 3
+
+
+def test_reversal_genes_knockouts_invert_and_overexpression_mimics(world):
+    lib, net, *_ = world
+    mod = pr.Module(up=["T0"], down=["T1"])                                   # knocking out T0 lowers T0 (inverts); overexpressing T0 raises it (mimics)
+    res = pr.reversal_genes(lib, net, mod, kinds=["xpr", "oe"], n_random=0)
+    t = res.table
+    assert {"gene", "kind", "z", "p", "q", "n_cells", "in_module"} <= set(t.columns) and res.meta["what"] == "genes"
+    top = t.iloc[0]
+    assert top["gene"] == "T0" and top["kind"] == "xpr" and top["z"] < -2 and top["in_module"]
+    oe = t[(t["gene"] == "T0") & (t["kind"] == "oe")].iloc[0]
+    assert oe["z"] > 1.5 and oe["z"] >= t["z"].nlargest(3).min()                  # the overexpression is among the three strongest mimics (4 cell lines, 40 noise genes)
+    assert set(res.by_cell["cell"]) == set(CELLS) and res.effects().meta["what"].startswith("genes")
+    only = pr.reversal_genes(lib, net, mod, kinds=["xpr"], cells=["c1", "c2"], n_random=0)
+    assert set(only.table["kind"]) == {"xpr"} and only.table["n_cells"].max() == 2
+    with pytest.raises(ValueError, match="No signatures"):
+        pr.reversal_genes(lib, net, mod, cells=["nope"])

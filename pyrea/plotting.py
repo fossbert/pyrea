@@ -163,7 +163,8 @@ def _stats_legend(nes: float,
 def _add_reg_legend(color_pos:str, 
                     color_neg:str, 
                     ax=None,
-                    target_leg_kw:dict=None):
+                    target_leg_kw:dict=None,
+                    labels: tuple = ('positive', 'negative')):
     """
 
     Parameters
@@ -196,7 +197,7 @@ def _add_reg_legend(color_pos:str,
         
     handles = [Line2D([0],[0], lw=2, color=color_pos), Line2D([0],[0], lw=2, color=color_neg)]
 
-    leg = ax.legend(handles, ['positive', 'negative'], **leg_prop)
+    leg = ax.legend(handles, list(labels), **leg_prop)
     leg.get_frame().set_linewidth(0.5)
     
     return leg

@@ -595,7 +595,8 @@ class GseaReg(Gsea1T):
              evt_kw_2: dict = None,
              rs_kw_2: dict = None,
              stat_legend_kw:dict =None,
-             target_leg_kw:dict=None
+             target_leg_kw:dict=None,
+             target_labels: tuple = ('positive', 'negative')
              ):
         """
 
@@ -627,6 +628,8 @@ class GseaReg(Gsea1T):
              (Default value = None)
         stat_kw:dict :
              (Default value = None)
+        target_labels: tuple :
+             Names of the positive and negative tail in the legend (e.g. ``('activated MRs', 'inactivated MRs')`` for a module regulon). (Default value = ('positive', 'negative'))
         leg_kw:dict :
              (Default value = None)
 
@@ -703,7 +706,7 @@ class GseaReg(Gsea1T):
             pl._plot_run_sum(self.rs_2, self.es_idx_2, ax=ax_rs, add=True, **rs_prop_2)
             # First legend illustrates the regulon tails
             leg_targets = pl._add_reg_legend(rs_prop_1.get('color'), rs_prop_2.get('color'), 
-                                            ax=ax_rs, target_leg_kw=target_leg_kw)
+                                            ax=ax_rs, target_leg_kw=target_leg_kw, labels=target_labels)
             ax_rs.add_artist(leg_targets)    
             # Second legend adds stat info and regulator name
             leg_stats = pl._stats_legend(self.aREA_nes, self.pval, ax=ax_rs, leg_kw=stat_legend_prop)
