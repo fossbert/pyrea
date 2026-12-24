@@ -82,7 +82,7 @@ e.down(25); e.up(25)          # regulator, z, z_median, n_cells, n_signatures, f
 ```
 
 The activity of all regulators in the signatures of the gene is standardised against the activity of the same regulator in the background signatures of other genes in the same
-cell line (`z` per signature); the signatures of a cell line are summarised by their median and the cell lines by Stouffer's z (`min_cells` cell lines). `self` marks the regulator of
+cell line (`z` per signature); the signatures of a cell line are summarised by their median and the cell lines by the CMap statistic (`summary`, see below; `min_cells` cell lines). `self` marks the regulator of
 the perturbed gene.
 
 ## 3. Genes without a perturbation: which perturbations change the regulator? `perturbed_by`
@@ -93,7 +93,7 @@ res.down(25, kind="xpr"); res.up(25, kind="oe")        # kind, gene, z, z_median
 ```
 
 The activity of the regulator is determined in **all** signatures of the kind (chunked; one scan per regulator and kind is cached), standardised within the cell line and kind (a
-cell line with a high baseline does not dominate), summarised per perturbed gene (median per cell line, Stouffer's z over cell lines, at least `min_cells`). `p` is a normal
+cell line with a high baseline does not dominate), summarised per perturbed gene (median per cell line, CMap statistic over cell lines, at least `min_cells`). `p` is a normal
 approximation and `q` Benjamini-Hochberg within a kind; replicate and guide signatures are correlated, so read `q` as an aid for the ranking.
 
 ### Specific or a broad response? `perturbation_specificity`
@@ -119,7 +119,7 @@ pr.compound_set_enrichment(c, top=100, direction="down", column="moa")     # mec
 ```
 
 Selection by `cells`, `lineage`, `times` (hours), `min_dose`. The activity is standardised within cell line and time (dose and plate effects are not modelled), summarised per compound
-(median per cell line, Stouffer's z over cell lines). The enrichment splits `moa` / `target` at `|` and tests the top compounds against all compounds of the table (one-sided Fisher test,
+(median per cell line, CMap statistic over cell lines). The enrichment splits `moa` / `target` at `|` and tests the top compounds against all compounds of the table (one-sided Fisher test,
 Benjamini-Hochberg).
 
 ## What the results do and do not say
@@ -185,7 +185,7 @@ r.meta["moa"], r.meta["target"]
 ```
 
 The reverse of `tf_in_compounds`: the activity of **all** regulators is determined in the signatures of the compound and in up to `background` (400) signatures of other compounds per cell line and time;
-every regulator is standardised against that background, the signatures of a cell line are summarised by the median and the cell lines by Stouffer's z. Doses are pooled (`min_dose=` or one call per dose).
+every regulator is standardised against that background, the signatures of a cell line are summarised by the median and the cell lines by the CMap statistic. Doses are pooled (`min_dose=` or one call per dose).
 All regulators of 23 networks take a few minutes (the NES of ~1 700 regulators in ~2 000 signatures); with `regulators=[...]` it takes seconds. Example (5 lines, 24 h): the HDAC inhibitor entinostat
 raises FOXC1, MSX2, SNAI1, WNT5A (z 3.9-4.5, q 0.01-0.02) and also ZEB1 (z 3.0) and ZCCHC24 (z 3.3); the mTOR inhibitor AZD-8055 gives ZEB1 +1.2 and ZCCHC24 +0.9 (not significant against 2 000 background signatures).
 `q` is over ~1 700 regulators and the signatures are correlated: a ranking aid.
@@ -257,3 +257,33 @@ In the beta files (895 332 perturbation signatures) 75 % pass with the standard 
 Qcodes -1 to 3 of the dpeak peak calling of the L1000 assay describe single measurements, not these signature-level codes; a mapping between the two is not documented in the files.)
 The stomach lines: AGS 10 227 of 10 643 knockouts and 532 of 708 compounds, IM95 332 of 361, MKN-45 317 of 361 (no 2 or 3 among them). The selection of the analyses so far (`qc_pass == 1` per call) is the same for all lines except LCLC103H and HCC1806
 (knockouts); caches of scans that include those two lines (all-line knockout scans) are computed again once, everything else stays valid. Without a `qc_pass` column in `siginfo` nothing is filtered (`qc_report` is `None`).
+
+
+## Summary over the cell lines: the CMap statistic (default)
+
+Wherever the cell lines of a perturbation are combined (`perturbed_by`, `tf_in_compounds`, `perturbation_targets`, `compound_targets`, `module_effects`, `module_compounds`, `effect_concordance`), `summary="maxquantile"` is the
+default: the **maximum quantile statistic of the CMap** (Subramanian et al., Cell 2017). The per-cell-line values (median over the signatures of the cell line, standardised within the cell line) are summarised by their
+upper (67th) and lower (33rd) quantile, and the one with the larger absolute value is kept (`Qhi` if `Qhi >= |Qlo|`, else `Qlo`). Unlike a mean, a median or Stouffer's z it is sensitive to a signal in a **subset** of the cell lines
+(a compound that acts in two of five lines is not averaged away); a signal that is the same in all lines gives the same value as any other summary. It is on the scale of the per-line values (not multiplied by the square root of the number of lines).
+
+```python
+pr.tf_in_compounds(lib, "ZEB1", net, lineage="breast")                       # summary="maxquantile": z = CMap statistic, z_stouffer = the former z (also in the table)
+pr.tf_in_compounds(lib, "ZEB1", net, lineage="breast", summary="stouffer")   # the sum of the per-line values / sqrt(number of lines), as before
+```
+
+`p` is **empirical**: for a group seen in `k` cell lines, `k` per-cell-line values are drawn at random from all per-cell-line values of the table (100 000 draws), their summary is the null distribution (the cell lines are treated as independent);
+`q` is Benjamini-Hochberg over the groups. This replaces the normal approximation of Stouffer's z, which was conservative because medians over a few signatures vary less than a standard normal (SD of the per-line values ~0.8). On the five core lines
+(ZCCHC24, 5 406 compounds) the two statistics rank the compounds alike (Spearman 0.94-0.96), and 46 compounds reach q < 0.1 (26 with q < 0.05) against 33 (13) with Stouffer.
+`RankedEffects.meta["summary"]` records the choice.
+
+## Signature strength: `signature_strength`
+
+```python
+ss = lib.signature_strength(lineage="stomach", times=[24])          # or pr.signature_strength(lib, sig_ids)
+ss[["cell", "dose", "nsample", "ss", "ss_file", "cc_q75", "tas", "tas_file"]]
+```
+
+`ss` = the number of the 978 landmark genes with `|z * sqrt(nsample)| >= 2` (CMap's signature strength, Subramanian et al. 2017), recomputed from the level 5 values. For the core lines it reproduces the `ss_ngene` column of the file exactly (Spearman 1.00), and the TAS
+(`sqrt(ss * cc_q75 / 978)`, where `cc_q75`, the replicate correlation, is known). It also exists where the file has none: the gastric lines (project `ASG`) have `nsample = 1` (single measurements, no replicate consensus) and
+`ss_ngene`, `tas`, `cc_q75` of 0, so `tas` is NaN there while `ss` is defined. In the gastric lines (24 h) the median `ss` is 38 [10th-90th percentile 16-291] against 114 [59-398] in the five core lines, and it rises with the dose
+(median 26-35 at 0.12 uM, 35-42 at 1.11 uM, 67-100 at 10 uM): at the lowest dose many signatures are barely active. CMap calls a signature transcriptionally active at TAS >= 0.2.

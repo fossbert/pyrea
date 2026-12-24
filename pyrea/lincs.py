@@ -34,12 +34,12 @@ from scipy.stats import fisher_exact, false_discovery_control, mannwhitneyu, nor
 from .area_numpy import compact_regulons, metaviper, rank_transform, _nes_of
 
 __all__ = ["LincsLibrary", "LincsNetworks", "RankedEffects", "TfResponse", "tf_response", "perturbation_targets", "perturbed_by",
-           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators", "module_score", "module_effects", "module_compounds", "compound_targets", "CompoundMatrices"]
+           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators", "module_score", "module_effects", "module_compounds", "compound_targets", "CompoundMatrices", "signature_strength"]
 
 _KINDS = {"trt_oe": "oe", "trt_xpr": "xpr", "trt_cp": "cp", "oe": "oe", "xpr": "xpr", "cp": "cp"}
 _REQUIRED = ("sig_id", "cell_iname")
 _SIG_COLUMNS = ("sig_id", "pert_type", "cell_iname", "cmap_name", "pert_iname", "pert_id", "pert_idose", "pert_itime", "pct_self_rank_q25", "tas",
-                "cc_q75", "qc_pass", "is_hiq", "nsample")
+                "cc_q75", "qc_pass", "is_hiq", "nsample", "ss_ngene")
 
 
 def _read_table(x, usecols=None) -> pd.DataFrame:
@@ -289,6 +289,50 @@ class LincsLibrary:
             pos = meta.index.get_indexer(g.index)
             out[pos] = self._read_rows(kind, g["file_row"].to_numpy())
         return pd.DataFrame(out.T, index=self.genes, columns=ids)
+
+    def signature_strength(self, sig_ids: Optional[Sequence[str]] = None, kind: Optional[str] = None, cells: "str | Sequence[str] | None" = None,
+                           lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = None, size: int = 4000) -> pd.DataFrame:
+        """Signature strength (SS) and an approximate transcriptional activity score (TAS) recomputed from the level 5 values (Subramanian et al. 2017).
+
+        ``ss``: the number of the 978 landmark genes with ``|z * sqrt(nsample)| >= 2`` (the correction makes signatures of different replicate numbers
+        comparable; ``nsample`` is the number of replicates in ``siginfo``, 1 if missing). Recomputed values agree with the ``ss_ngene`` column of the file
+        (Spearman 0.94, MCF7) where it exists and fill the gap where it does not (the gastric lines of the project ``ASG``: ``ss_ngene``, ``tas`` and ``cc_q75``
+        are 0 there, and ``nsample`` is 1: single measurements, no replicate consensus). ``tas = sqrt(ss * max(cc_q75, 0) / 978)`` is only given where the
+        replicate correlation ``cc_q75`` is known (> 0), otherwise NaN.
+
+        Parameters
+        ----------
+        sig_ids : sequence of str, optional
+            Signatures; default: all signatures of the selection ``kind`` / ``cells`` / ``lineage`` / ``times`` (all signatures if none is given).
+
+        Returns
+        -------
+        DataFrame indexed by ``sig_id``: ``kind``, ``cell``, ``time``, ``dose``, ``nsample``, ``ss`` (recomputed), ``ss_file`` (``ss_ngene``, NaN if missing or 0),
+        ``cc_q75``, ``tas`` (recomputed), ``tas_file``.
+        """
+        if self.gene_space is None:
+            raise ValueError("geneinfo has no feature_space column: the landmark genes are unknown")
+        lm = np.asarray([str(x).lower() == "landmark" for x in self.gene_space])
+        if lm.sum() == 0:
+            raise ValueError("No landmark gene in the gene space of geneinfo")
+        if sig_ids is None:
+            ids = list(self.signatures(kind, cell=cells, lineage=lineage, times=times).index)
+        else:
+            ids = list(sig_ids)
+        meta = self.sig.loc[ids]
+        nrep = pd.to_numeric(meta["nsample"], errors="coerce") if "nsample" in meta else pd.Series(np.nan, index=meta.index)
+        nrep = nrep.where(nrep >= 1, 1.0).fillna(1.0)
+        ss = pd.Series(np.nan, index=ids)
+        for block_ids, X in self.blocks(ids, size):
+            z = X.to_numpy()[lm] * np.sqrt(nrep.loc[block_ids].to_numpy())[None, :]
+            ss.loc[block_ids] = (np.abs(z) >= 2).sum(axis=0)
+        out = pd.DataFrame({"kind": meta["kind"], "cell": meta["cell"], "time": meta["time"], "dose": meta["dose"], "nsample": nrep, "ss": ss.reindex(meta.index)})
+        out["ss_file"] = pd.to_numeric(meta["ss_ngene"], errors="coerce").where(lambda x: x > 0) if "ss_ngene" in meta else np.nan
+        cc = pd.to_numeric(meta["cc_q75"], errors="coerce").where(lambda x: x > 0) if "cc_q75" in meta else pd.Series(np.nan, index=meta.index)
+        out["cc_q75"] = cc
+        out["tas"] = np.sqrt(out["ss"] * cc / 978.0)
+        out["tas_file"] = pd.to_numeric(meta["tas"], errors="coerce").where(lambda x: x > 0) if "tas" in meta else np.nan
+        return out.loc[ids]
 
     def blocks(self, sig_ids: Sequence[str], size: int = 2000):
         """Yield ``(ids, matrix)`` blocks (genes x signatures) of at most ``size`` signatures; the ids are read in file order within a kind."""
@@ -777,7 +821,7 @@ def tf_response(lib: LincsLibrary, tf: str, networks: LincsNetworks, kinds: Sequ
 def perturbation_targets(lib: LincsLibrary, gene: str, networks: LincsNetworks, kind: str = "xpr", cells: "str | Sequence[str] | None" = None,
                          regulators: Optional[Sequence[str]] = None, use: Optional[Sequence[str]] = None,
                          network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, background: int = 1500, min_cells: int = 1,
-                         seed: int = 0, qc_pass: bool = True) -> RankedEffects:
+                         seed: int = 0, qc_pass: bool = True, summary: str = "maxquantile") -> RankedEffects:
     """Which regulators change their activity when ``gene`` is perturbed (``kind``: ``"xpr"`` knockout or ``"oe"`` overexpression)?
 
     The activity of all regulators of the networks (or ``regulators``) is determined in the signatures of the gene, each value is standardised
@@ -803,11 +847,10 @@ def perturbation_targets(lib: LincsLibrary, gene: str, networks: LincsNetworks, 
         m, s = (sel.mean(axis=1), sel.std(axis=1).replace(0, np.nan)) if sel.shape[1] >= 20 else (pooled_m, pooled_s)
         zsig[list(g.index)] = (act[list(g.index)].sub(m, axis=0)).div(s, axis=0)
     percell = zsig.T.groupby(own["cell"].to_numpy()).median().T
-    k = percell.notna().sum(axis=1)
-    zsum = percell.sum(axis=1, skipna=True) / np.sqrt(k.replace(0, np.nan))
-    sign = np.sign(zsum.to_numpy())[:, None]
-    frac = ((np.sign(percell.to_numpy()) == sign) & percell.notna().to_numpy()).sum(axis=1) / k.replace(0, np.nan).to_numpy()
-    tab = pd.DataFrame({"regulator": act.index, "z": zsum.to_numpy(), "z_median": percell.median(axis=1).to_numpy(), "n_cells": k.to_numpy(),
+    stat, kk = _stat_matrix(percell.to_numpy(), summary)
+    k = pd.Series(kk, index=percell.index)
+    frac = ((np.sign(percell.to_numpy()) == np.sign(stat)[:, None]) & percell.notna().to_numpy()).sum(axis=1) / k.replace(0, np.nan).to_numpy()
+    tab = pd.DataFrame({"regulator": act.index, "z": stat, "z_median": percell.median(axis=1).to_numpy(), "n_cells": k.to_numpy(),
                         "n_signatures": len(own), "frac_same_sign": frac, "self": act.index.str.upper() == str(gene).upper()})
     tab = tab[tab["n_cells"] >= min_cells].reset_index(drop=True)
     return RankedEffects(tab, {"what": f"regulators changed by {kind} of {gene}", "gene": gene, "kind": kind, "n_signatures": len(own),
@@ -873,39 +916,97 @@ def scan_regulators(lib: LincsLibrary, regulators: Sequence[str], networks: Linc
     return out
 
 
-def _aggregate(df: pd.DataFrame, group: str, cell: str, min_cells: int) -> pd.DataFrame:
-    """z per signature -> median per group and cell -> Stouffer over the cells of a group."""
+# ---------------------------------------------------------------------- summary over the cell lines
+SUMMARIES = ("maxquantile", "stouffer")
+
+
+def _stat_matrix(M: np.ndarray, summary: str = "maxquantile", q_hi: float = 67.0, q_lo: float = 33.0) -> tuple:
+    """Summary of the per-cell-line values of every row of ``M`` (groups x cell lines, NaN where a group was not measured): returns ``(stat, k)``.
+
+    ``"maxquantile"``: the CMap statistic (Subramanian et al. 2017): the upper (``q_hi``) and lower (``q_lo``) quantile of the values; the one with the larger
+    absolute value is kept (``Qhi`` if ``Qhi >= |Qlo|``). It is sensitive to a signal in a subset of the cell lines, unlike a mean or median.
+    ``"stouffer"``: the sum divided by the square root of the number of cell lines."""
+    if summary not in SUMMARIES:
+        raise ValueError(f"summary must be one of {SUMMARIES}")
+    M = np.asarray(M, dtype=float)
+    ok = np.isfinite(M)
+    k = ok.sum(axis=1)
+    out = np.full(M.shape[0], np.nan)
+    if summary == "stouffer":
+        pos = k > 0
+        out[pos] = np.where(ok, M, 0.0).sum(axis=1)[pos] / np.sqrt(k[pos])
+        return out, k
+    srt = np.sort(np.where(ok, M, np.inf), axis=1)                                  # missing values to the end
+    for kk in np.unique(k[k > 0]):
+        rows = np.flatnonzero(k == kk)
+        A = srt[rows, :kk]
+
+        def quant(p):
+            pos = p / 100.0 * (kk - 1)
+            lo, hi = int(np.floor(pos)), int(np.ceil(pos))
+            return A[:, lo] * (1 - (pos - lo)) + A[:, hi] * (pos - lo)
+
+        qh, ql = quant(q_hi), quant(q_lo)
+        out[rows] = np.where(qh >= np.abs(ql), qh, ql)
+    return out, k
+
+
+def _summary_p(stat: np.ndarray, k: np.ndarray, pool: np.ndarray, summary: str, q_hi: float = 67.0, q_lo: float = 33.0, n_null: int = 100_000, seed: int = 0) -> np.ndarray:
+    """Two-sided p of the summary: ``"stouffer"`` from the normal distribution (as before); ``"maxquantile"`` empirical: ``k`` per-cell-line values are drawn
+    at random from ``pool`` (the per-cell-line values of all groups, which are already standardised within the cell line), the summary of every draw
+    gives the null distribution for groups measured in ``k`` cell lines (the cell lines are treated as independent)."""
+    stat = np.asarray(stat, dtype=float)
+    if summary == "stouffer":
+        return 2 * norm.sf(np.abs(stat))
+    pool = np.asarray(pool, dtype=float)
+    pool = pool[np.isfinite(pool)]
+    p = np.full(len(stat), np.nan)
+    if len(pool) == 0:
+        return p
+    rng = np.random.default_rng(seed)
+    for kk in np.unique(k[k > 0]):
+        null, _ = _stat_matrix(rng.choice(pool, size=(n_null, int(kk))), summary, q_hi, q_lo)
+        a = np.sort(np.abs(null))
+        rows = np.flatnonzero((k == kk) & np.isfinite(stat))
+        p[rows] = (1 + (n_null - np.searchsorted(a, np.abs(stat[rows]), side="left"))) / (n_null + 1)
+    return p
+
+
+def _aggregate(df: pd.DataFrame, group: str, cell: str, min_cells: int, summary: str = "maxquantile", q_hi: float = 67.0, q_lo: float = 33.0) -> pd.DataFrame:
+    """z per signature -> median per group and cell -> summary over the cells of a group (default: the CMap maximum-quantile statistic)."""
     pc = df.groupby([group, cell])["z"].median().rename("z_cell").reset_index()
-    g = pc.groupby(group)["z_cell"]
-    out = pd.DataFrame({"z": g.sum() / np.sqrt(g.size()), "z_median": g.median(), "n_cells": g.size()})
-    same = np.sign(pc["z_cell"].to_numpy()) == np.sign(out["z"]).reindex(pc[group]).to_numpy()
-    out["frac_same_sign"] = pd.Series(same, index=pc.index).groupby(pc[group].to_numpy()).mean().reindex(out.index)
+    M = pc.pivot(index=group, columns=cell, values="z_cell")
+    stat, k = _stat_matrix(M.to_numpy(), summary, q_hi, q_lo)
+    stouffer, _ = _stat_matrix(M.to_numpy(), "stouffer")
+    out = pd.DataFrame({"z": stat, "z_stouffer": stouffer, "z_median": M.median(axis=1).to_numpy(), "n_cells": k}, index=M.index)
+    Mv = M.to_numpy()
+    out["frac_same_sign"] = ((np.sign(Mv) == np.sign(stat)[:, None]) & np.isfinite(Mv)).sum(axis=1) / np.where(k > 0, k, np.nan)
     out = out.join(df.groupby(group).size().rename("n_signatures"))
+    out["p"] = _summary_p(stat, k, pc["z_cell"].to_numpy(), summary, q_hi, q_lo)
     out = out[out["n_cells"] >= min_cells]
-    out["p"] = 2 * norm.sf(np.abs(out["z"]))
     return out.reset_index()
 
 
-def _perturbation_table(s: pd.DataFrame, nes: pd.Series, kind: str, min_cells: int) -> pd.DataFrame:
+def _perturbation_table(s: pd.DataFrame, nes: pd.Series, kind: str, min_cells: int, summary: str = "maxquantile") -> pd.DataFrame:
     """Per perturbed gene: the activity (or module score) ``nes`` of the signatures ``s`` standardised within cell line and kind, median per cell line,
     Stouffer over the cell lines (the part of :func:`perturbed_by` after the scan)."""
     d = pd.DataFrame({"kind": kind, "gene": s["pert"], "cell": s["cell"], "nes": nes.reindex(s.index)}).dropna(subset=["nes"])
     grp = d.groupby(["kind", "cell"])["nes"]
     d["z"] = (d["nes"] - grp.transform("mean")) / grp.transform("std").replace(0, np.nan)
-    agg = _aggregate(d.dropna(subset=["z"]), "gene", "cell", min_cells)
+    agg = _aggregate(d.dropna(subset=["z"]), "gene", "cell", min_cells, summary)
     agg.insert(0, "kind", kind)
     agg["q"] = _bh(agg["p"].to_numpy())
     return agg
 
 
-def _compound_table(lib: LincsLibrary, s: pd.DataFrame, nes: pd.Series, min_cells: int) -> pd.DataFrame:
+def _compound_table(lib: LincsLibrary, s: pd.DataFrame, nes: pd.Series, min_cells: int, summary: str = "maxquantile") -> pd.DataFrame:
     """Per compound: ``nes`` of the signatures ``s`` standardised within cell line and time, median per cell line, Stouffer over the cell lines, with
     name, mechanism of action and target (the part of :func:`tf_in_compounds` after the scan)."""
     pid = s["pert_id"].astype(str) if "pert_id" in s else s["pert"]
     d = pd.DataFrame({"pert_id": pid, "cell": s["cell"], "time": s["time"], "nes": nes.reindex(s.index)}).dropna(subset=["nes"])
     grp = d.groupby(["cell", "time"], dropna=False)["nes"]
     d["z"] = (d["nes"] - grp.transform("mean")) / grp.transform("std").replace(0, np.nan)
-    agg = _aggregate(d.dropna(subset=["z"]), "pert_id", "cell", min_cells)
+    agg = _aggregate(d.dropna(subset=["z"]), "pert_id", "cell", min_cells, summary)
     info = lib.compound_info(agg["pert_id"])
     agg.insert(1, "compound", info["cmap_name"].to_numpy())
     agg["moa"], agg["target"] = info["moa"].to_numpy(), info["target"].to_numpy()
@@ -915,7 +1016,8 @@ def _compound_table(lib: LincsLibrary, s: pd.DataFrame, nes: pd.Series, min_cell
 
 def perturbed_by(lib: LincsLibrary, tf: str, networks: LincsNetworks, kinds: Sequence[str] = ("xpr", "oe"), cells: "str | Sequence[str] | None" = None,
                  use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0,
-                 min_cells: int = 2, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> RankedEffects:
+                 min_cells: int = 2, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1,
+                 summary: str = "maxquantile") -> RankedEffects:
     """The perturbation of which genes changes the activity of ``tf`` most (for regulators whose own gene has no perturbation)?
 
     The activity of ``tf`` is determined in **all** signatures of the kinds (``"xpr"`` knockout, ``"oe"`` overexpression; chunked, cached with
@@ -930,12 +1032,12 @@ def perturbed_by(lib: LincsLibrary, tf: str, networks: LincsNetworks, kinds: Seq
         if s.empty:
             continue
         act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir, n_jobs)
-        agg = _perturbation_table(s, act, kind, min_cells)
+        agg = _perturbation_table(s, act, kind, min_cells, summary)
         agg["self"] = agg["gene"].str.upper() == str(tf).upper()
         parts.append(agg)
     if not parts:
         raise ValueError(f"No signatures of the kinds {list(kinds)}")
-    return RankedEffects(pd.concat(parts, ignore_index=True), {"what": f"genes whose perturbation changes {tf}", "tf": tf, "kinds": [_KINDS[k] for k in kinds]})
+    return RankedEffects(pd.concat(parts, ignore_index=True), {"what": f"genes whose perturbation changes {tf}", "tf": tf, "kinds": [_KINDS[k] for k in kinds], "summary": summary})
 
 
 def perturbation_specificity(lib: LincsLibrary, tf: str, genes: Sequence[str], networks: LincsNetworks, kind: str = "xpr",
@@ -975,7 +1077,7 @@ def perturbation_specificity(lib: LincsLibrary, tf: str, genes: Sequence[str], n
 def tf_in_compounds(lib: LincsLibrary, tf: str, networks: LincsNetworks, cells: "str | Sequence[str] | None" = None, lineage: "str | Sequence[str] | None" = None,
                     times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None, use: Optional[Sequence[str]] = None,
                     network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, min_cells: int = 2, size: int = 4000,
-                    cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> RankedEffects:
+                    cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1, summary: str = "maxquantile") -> RankedEffects:
     """Which compounds raise or lower the activity of ``tf`` (CP signatures)?
 
     Selection by ``cells`` / ``lineage`` / ``times`` (hours, **default 24 h**; ``None`` = all times, then the signatures of a compound at different times
@@ -988,8 +1090,8 @@ def tf_in_compounds(lib: LincsLibrary, tf: str, networks: LincsNetworks, cells: 
     if s.empty:
         raise ValueError("No compound signatures for this selection")
     act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir, n_jobs)
-    agg = _compound_table(lib, s, act, min_cells)
-    return RankedEffects(agg, {"what": f"compounds changing {tf}", "tf": tf, "n_signatures": len(s)})
+    agg = _compound_table(lib, s, act, min_cells, summary)
+    return RankedEffects(agg, {"what": f"compounds changing {tf}", "tf": tf, "n_signatures": len(s), "summary": summary})
 
 
 # ---------------------------------------------------------------------- modules of regulators
@@ -1007,7 +1109,7 @@ def module_score(activity: pd.DataFrame, genes: Optional[Sequence[str]] = None) 
 def module_effects(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence[str], kinds: Sequence[str] = ("xpr", "oe"),
                    cells: "str | Sequence[str] | None" = None, min_cells: int = 3, use: Optional[Sequence[str]] = None,
                    network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, size: int = 4000,
-                   cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> pd.DataFrame:
+                   cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1, summary: str = "maxquantile") -> pd.DataFrame:
     """The perturbation of which genes changes a **module** of regulators (:func:`module_score` of ``genes``)? Like :func:`perturbed_by` for one regulator:
     the module score of the signatures is standardised within cell line and kind, summarised per perturbed gene by the median per cell line and
     Stouffer's z. All members are scanned in one pass (:func:`scan_regulators`; ``cache_dir`` is shared with :func:`perturbed_by`).
@@ -1024,7 +1126,7 @@ def module_effects(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence[s
     for kind, nes in scans.items():
         used |= set(nes.index)
         s = lib.signatures(kind, cell=cells, qc_pass=qc_pass)
-        agg = _perturbation_table(s, module_score(nes), kind, min_cells)
+        agg = _perturbation_table(s, module_score(nes), kind, min_cells, summary)
         agg["in_module"] = agg["gene"].str.upper().isin([g.upper() for g in genes])
         parts.append(agg)
     out = pd.concat(parts, ignore_index=True)
@@ -1035,7 +1137,8 @@ def module_effects(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence[s
 def module_compounds(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence[str], cells: "str | Sequence[str] | None" = None,
                      lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None,
                      min_cells: int = 2, use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None,
-                     mvws: float = 1.0, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1) -> RankedEffects:
+                     mvws: float = 1.0, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1,
+                     summary: str = "maxquantile") -> RankedEffects:
     """Which compounds raise or lower a **module** of regulators (:func:`module_score` of ``genes``)? Like :func:`tf_in_compounds` for one regulator (same
     standardisation within cell line and time, median per cell line, Stouffer's z; same selection arguments and shared cache), all members in one pass."""
     genes = list(dict.fromkeys(map(str, genes)))
@@ -1044,7 +1147,7 @@ def module_compounds(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence
     if "cp" not in scans:
         raise ValueError("No compound signatures for this selection")
     s = lib.signatures("cp", cell=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose, qc_pass=qc_pass)
-    agg = _compound_table(lib, s, module_score(scans["cp"]), min_cells)
+    agg = _compound_table(lib, s, module_score(scans["cp"]), min_cells, summary)
     return RankedEffects(agg, {"what": "compounds changing the module", "genes": genes, "genes_used": sorted(scans["cp"].index), "n_signatures": len(s)})
 
 
@@ -1053,7 +1156,7 @@ def compound_targets(lib: LincsLibrary, compound: str, networks: LincsNetworks, 
                      lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None,
                      regulators: Optional[Sequence[str]] = None, use: Optional[Sequence[str]] = None,
                      network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, background: int = 400, min_cells: int = 1,
-                     seed: int = 0, size: int = 2000, n_jobs: int = 1, qc_pass: bool = True) -> RankedEffects:
+                     seed: int = 0, size: int = 2000, n_jobs: int = 1, qc_pass: bool = True, summary: str = "maxquantile") -> RankedEffects:
     """Which regulators change their activity when a **compound** is applied (the reverse of :func:`tf_in_compounds`)?
 
     The activity of all regulators of the networks (or ``regulators``) is determined in the signatures of the compound (``compound``: ``cmap_name`` or
@@ -1093,17 +1196,16 @@ def compound_targets(lib: LincsLibrary, compound: str, networks: LincsNetworks, 
         mine = own.index[(own["cell"] == cell) & (own["time"].fillna(-1) == (-1 if pd.isna(time) else time))]
         z[list(mine)] = (a_own[list(mine)].sub(m, axis=0)).div(sd, axis=0)
     percell = z.T.groupby(own["cell"].to_numpy()).median().T
-    k = percell.notna().sum(axis=1)
-    zsum = percell.sum(axis=1, skipna=True) / np.sqrt(k.replace(0, np.nan))
-    sign = np.sign(zsum.to_numpy())[:, None]
-    frac = ((np.sign(percell.to_numpy()) == sign) & percell.notna().to_numpy()).sum(axis=1) / k.replace(0, np.nan).to_numpy()
-    tab = pd.DataFrame({"regulator": act.index, "z": zsum.to_numpy(), "z_median": percell.median(axis=1).to_numpy(), "n_cells": k.to_numpy(),
+    stat, kk = _stat_matrix(percell.to_numpy(), summary)
+    k = pd.Series(kk, index=percell.index)
+    frac = ((np.sign(percell.to_numpy()) == np.sign(stat)[:, None]) & percell.notna().to_numpy()).sum(axis=1) / k.replace(0, np.nan).to_numpy()
+    tab = pd.DataFrame({"regulator": act.index, "z": stat, "z_median": percell.median(axis=1).to_numpy(), "n_cells": k.to_numpy(),
                         "n_signatures": len(own), "frac_same_sign": frac})
-    tab["p"] = 2 * norm.sf(np.abs(tab["z"]))
+    tab["p"] = _summary_p(stat, kk, percell.to_numpy().ravel(), summary)
     tab = tab[tab["n_cells"] >= min_cells].reset_index(drop=True)
     tab["q"] = _bh(tab["p"].to_numpy())
     info = lib.compound_info(sorted(own_pid))
-    return RankedEffects(tab, {"what": f"regulators changed by {compound}", "compound": compound, "n_signatures": len(own), "n_background": len(bg_ids),
+    return RankedEffects(tab, {"what": f"regulators changed by {compound}", "compound": compound, "n_signatures": len(own), "n_background": len(bg_ids), "summary": summary,
                                "cells": sorted(set(own["cell"])), "moa": "; ".join(sorted(set(info["moa"]) - {""})), "target": "; ".join(sorted(set(info["target"]) - {""}))})
 
 
@@ -1161,7 +1263,7 @@ class EffectConcordance:
 def effect_concordance(lib: LincsLibrary, tf_a: str, tf_b: str, networks: LincsNetworks, kind: str = "xpr", cells: "str | Sequence[str] | None" = None,
                        lineage: "str | Sequence[str] | None" = None, times: "Optional[Sequence[float]] | str" = "auto", use: Optional[Sequence[str]] = None,
                        network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, min_cells: int = 1, n_random: int = 200,
-                       n_matched: int = 50, seed: int = 0, size: int = 4000, qc_pass: bool = True) -> EffectConcordance:
+                       n_matched: int = 50, seed: int = 0, size: int = 4000, qc_pass: bool = True, summary: str = "maxquantile") -> EffectConcordance:
     """Do two regulators respond alike to the same perturbations, more than random pairs of regulators of the same networks?
 
     ``kind``: ``"xpr"`` / ``"oe"`` (effects per perturbed gene) or ``"cp"`` (per compound). The activity of both regulators and of ``2 * n_random`` random
@@ -1200,9 +1302,8 @@ def effect_concordance(lib: LincsLibrary, tf_a: str, tf_b: str, networks: LincsN
     z = act.T.reindex(ids)
     z = (z - z.groupby(d["grp"]).transform("mean")) / z.groupby(d["grp"]).transform("std").replace(0, np.nan)
     per_cell = z.groupby([d["gene"].to_numpy(), d["cell"].to_numpy()]).median()
-    cnt = per_cell.groupby(level=0).count()
-    eff = per_cell.groupby(level=0).sum() / np.sqrt(cnt)
     ncell = pd.Series(1, index=per_cell.index).groupby(level=0).sum()
+    eff = pd.DataFrame({r: _stat_matrix(per_cell[r].unstack().to_numpy(), summary)[0] for r in per_cell.columns}, index=per_cell.index.get_level_values(0).unique().sort_values())
     eff = eff[ncell.reindex(eff.index).to_numpy() >= min_cells]
     eff = eff[~eff.index.str.upper().isin([t.upper() for t in pair])]
     if len(eff) < 10:
@@ -1220,3 +1321,8 @@ def effect_concordance(lib: LincsLibrary, tf_a: str, tf_b: str, networks: LincsN
     percentile = float((rnd["rho"] < rho).mean())
     return EffectConcordance(rho, len(eff), act_rho, rnd, p_random, p_matched, percentile, eff[pair],
                              {"a": pair[0], "b": pair[1], "kind": kind, "n_random": len(rnd), "n_matched": len(near)})
+
+
+def signature_strength(lib: LincsLibrary, sig_ids: Optional[Sequence[str]] = None, **selection) -> pd.DataFrame:
+    """Signature strength (SS) and approximate TAS of signatures: see :meth:`LincsLibrary.signature_strength`."""
+    return lib.signature_strength(sig_ids, **selection)

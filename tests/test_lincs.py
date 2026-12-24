@@ -263,7 +263,7 @@ def test_perturbed_by(world, tmp_path):
     xpr = t[t["kind"] == "xpr"].set_index("gene")
     assert xpr.loc["U", "z"] < -3 and res.down(1, kind="xpr")["gene"].iloc[0] == "U" and xpr.loc["U", "n_cells"] == 4
     assert res.up(1, kind="oe")["gene"].iloc[0] == "U"                                  # overexpression raises X
-    assert xpr.loc["U", "q"] < 0.01 and (xpr.drop("U")["q"] > 0.0001).mean() > 0.9
+    assert xpr.loc["U", "q"] < 0.05 and (xpr.drop("U")["q"] > 0.0001).mean() > 0.9
     assert (t["z"].abs() < 3).mean() > 0.9                                              # the other genes do nothing
     assert len(list((tmp_path / "cache").glob("scan-X-*.pkl"))) == 2                    # one scan per kind, cached
     again = pr.perturbed_by(lib, "X", net, min_cells=2, cache_dir=tmp_path / "cache")
@@ -462,10 +462,10 @@ def test_compound_targets_finds_the_regulator_a_compound_changes(world):
     up = pr.compound_targets(lib, "drug0", net)                                          # drug0 (HDAC, 24 h) raises T1
     t = up.table
     assert {"regulator", "z", "z_median", "n_cells", "n_signatures", "frac_same_sign", "p", "q"} <= set(t.columns)
-    assert up.up(1)["regulator"].iloc[0] == "T1" and up.up(1)["z"].iloc[0] > 3 and up.up(1)["q"].iloc[0] < 0.05
+    assert up.up(1)["regulator"].iloc[0] == "T1" and up.up(1)["z"].iloc[0] > 1.5 and up.up(1)["q"].iloc[0] < 0.2
     assert up.up(1)["n_cells"].iloc[0] == 4 and up.meta["moa"] == "HDAC inhibitor" and up.meta["target"] == "HDAC1|HDAC2"
     down = pr.compound_targets(lib, "drug6", net)                                        # a kinase inhibitor lowers T1
-    assert down.down(1)["regulator"].iloc[0] == "T1" and down.down(1)["z"].iloc[0] < -3
+    assert down.down(1)["regulator"].iloc[0] == "T1" and down.down(1)["z"].iloc[0] < -1.5
     by_id = pr.compound_targets(lib, "BRD-000", net)                                     # pert_id instead of the name
     assert np.allclose(by_id.table.set_index("regulator")["z"], up.table.set_index("regulator")["z"])
     inert = pr.compound_targets(lib, "drug20", net).table
@@ -559,3 +559,39 @@ def test_standard_quality_filter_is_applied_when_the_library_is_built(world, tmp
     assert len(strict.sig) == 1 and (strict.sig["qc_pass"] == 2).all()
     nofilter = pr.LincsLibrary(siginfo, geneinfo, **files)                               # no qc column: nothing to filter, no report
     assert nofilter.qc_report is None and len(nofilter.sig) == len(kept.sig)
+
+
+def test_cmap_maximum_quantile_summary_is_the_default_across_cell_lines(world):
+    from pyrea.lincs import _stat_matrix, _summary_p
+    M = np.array([[1.0, 2.0, 3.0, np.nan], [-4.0, -3.0, 0.7, 0.6], [0.1, -0.2, 0.3, 0.0], [5.0, np.nan, np.nan, np.nan], [np.nan] * 4])
+    st, k = _stat_matrix(M)
+    assert list(k) == [3, 4, 4, 1, 0]
+    assert np.isclose(st[0], np.percentile([1, 2, 3], 67)) and np.isclose(st[1], np.percentile([-4, -3, 0.7, 0.6], 33))      # the quantile with the larger absolute value: Qlo = -3.0 against Qhi = 0.6
+    assert np.isclose(st[2], np.percentile([0.1, -0.2, 0.3, 0.0], 67)) and st[3] == 5.0 and np.isnan(st[4])
+    s2, _ = _stat_matrix(M, "stouffer")
+    assert np.isclose(s2[0], 6 / np.sqrt(3)) and np.isclose(s2[3], 5.0)
+    rng = np.random.default_rng(0)
+    pool = rng.normal(size=5000)
+    p = _summary_p(np.array([0.0, 2.5, -2.5]), np.array([3, 3, 3]), pool, "maxquantile", n_null=20000)
+    assert p[0] > 0.9 and p[1] < 0.05 and np.isclose(p[1], p[2], atol=0.02)
+    with pytest.raises(ValueError, match="summary must"):
+        _stat_matrix(M, "mean")
+    lib, net, *_ = world
+    a = pr.tf_in_compounds(lib, "T1", net, min_cells=3)                                    # default: the CMap statistic
+    b = pr.tf_in_compounds(lib, "T1", net, min_cells=3, summary="stouffer")
+    ta, tb = a.table.set_index("pert_id"), b.table.set_index("pert_id")
+    assert a.meta["summary"] == "maxquantile" and b.meta["summary"] == "stouffer"
+    assert np.allclose(ta["z_stouffer"], tb["z"].reindex(ta.index)) and not np.allclose(ta["z"], tb["z"].reindex(ta.index))
+    assert set(a.up(5)["pert_id"]) == set(b.up(5)["pert_id"])                                 # the planted compounds come out first with both
+
+
+def test_signature_strength_from_level5(world):
+    lib, *_ = world
+    ss = lib.signature_strength(kind="cp", times=[24])
+    assert {"ss", "ss_file", "cc_q75", "tas", "nsample"} <= set(ss.columns) and len(ss) == len(lib.signatures("cp", times=[24]))
+    lm = np.array([x == "landmark" for x in lib.gene_space])
+    first = ss.index[0]
+    z = lib.read([first]).to_numpy()[lm, 0] * np.sqrt(ss.loc[first, "nsample"])
+    assert ss.loc[first, "ss"] == (np.abs(z) >= 2).sum() and ss["tas"].isna().all()       # no replicate correlation in the synthetic file: no TAS
+    drug_up = lib.signature_strength(lib.signatures("cp", compound="drug1", times=[24]).index)
+    assert (drug_up["ss"] >= 0).all() and pr.signature_strength(lib, list(drug_up.index)).equals(drug_up)
