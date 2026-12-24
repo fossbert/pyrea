@@ -432,31 +432,6 @@ def test_threaded_activity_and_single_pass_scan_share_the_cache(world, tmp_path,
     assert calls == [["U"]]
 
 
-def test_module_score_and_module_functions_reduce_to_single_regulators(world, tmp_path):
-    lib, net, *_ = world
-    A = pd.DataFrame({"s1": [2.0, -1.0, np.nan], "s2": [0.0, 0.0, 1.0]}, index=["A", "B", "C"])
-    ms = pr.module_score(A, ["A", "B", "ZZ"])
-    assert np.isclose(ms["s1"], (2 * 2 + (-1) * 1) / 3) and np.isnan(ms["s2"])           # weighted by |NES|; 0/0 -> missing
-    assert np.isclose(pr.module_score(A.iloc[:1])["s1"], 2.0) and np.isnan(pr.module_score(A.iloc[:1])["s2"])   # one regulator: its NES (0 / 0 = missing for a NES of exactly 0)
-    with pytest.raises(ValueError, match="None of the module genes"):
-        pr.module_score(A, ["ZZ"])
-    # a module of one regulator gives the table of perturbed_by / tf_in_compounds
-    cache = tmp_path / "c"
-    me = pr.module_effects(lib, net, ["T0"], kinds=["xpr", "oe"], min_cells=3, cache_dir=cache)
-    pb = pr.perturbed_by(lib, "T0", net, kinds=["xpr", "oe"], min_cells=3, cache_dir=cache).table
-    m = me.set_index(["kind", "gene"])["z"]
-    assert np.allclose(m.reindex(pb.set_index(["kind", "gene"]).index), pb.set_index(["kind", "gene"])["z"]) and me["in_module"].any()
-    assert me.attrs["genes_used"] == ["T0"]
-    mc = pr.module_compounds(lib, net, ["T1"], times=[24], min_cells=2)
-    tc = pr.tf_in_compounds(lib, "T1", net, times=[24], min_cells=2)
-    assert np.allclose(mc.table.set_index("pert_id")["z"].sort_index(), tc.table.set_index("pert_id")["z"].sort_index())
-    # a module of several regulators: the knockout of U (which lowers X) lowers a module of T1 and X less than X alone
-    two = pr.module_effects(lib, net, ["X", "T1"], kinds=["xpr"], min_cells=3)
-    assert set(two.attrs["genes_used"]) == {"X", "T1"} and "U" in set(two.sort_values("z").head(3)["gene"])
-    with pytest.raises(ValueError, match="No compound signatures"):
-        pr.module_compounds(lib, net, ["T1"], cells=["nope"])
-
-
 def test_compound_targets_finds_the_regulator_a_compound_changes(world):
     lib, net, *_ = world
     up = pr.compound_targets(lib, "drug0", net)                                          # drug0 (HDAC, 24 h) raises T1

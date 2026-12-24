@@ -190,17 +190,16 @@ All regulators of 23 networks take a few minutes (the NES of ~1 700 regulators i
 raises FOXC1, MSX2, SNAI1, WNT5A (z 3.9-4.5, q 0.01-0.02) and also ZEB1 (z 3.0) and ZCCHC24 (z 3.3); the mTOR inhibitor AZD-8055 gives ZEB1 +1.2 and ZCCHC24 +0.9 (not significant against 2 000 background signatures).
 `q` is over ~1 700 regulators and the signatures are correlated: a ranking aid.
 
-## Modules of regulators: `module_score`, `module_effects`, `module_compounds`
+## A module of regulators: `reversal_genes`, `reversal_compounds`
+
+A set of regulators (for example candidates that go together) is a `pr.Module` (all `up`, or with a `down` side); the perturbations that raise or lower it come from the reversal functions (aREA of the module on the activity of every signature, see the next section), `z > 0`: the perturbation raises the module, `z < 0`: it lowers it. `scan_regulators` caches the activity of chosen regulators for `perturbed_by` and `tf_in_compounds`.
 
 ```python
-m = pr.module_effects(lib, net, ["ZEB1", "ZCCHC24", "SNAI2"], kinds=["xpr", "oe"], min_cells=3, cache_dir="results/lincs_scans", n_jobs=6)     # which gene perturbations move the module
-c = pr.module_compounds(lib, net, ["ZEB1", "ZCCHC24", "SNAI2"], lineage="breast", times=[24], min_cells=2, cache_dir="results/lincs_scans")   # which compounds
-pr.compound_set_enrichment(c, top=100, direction="up")
+mod = pr.Module(up=["ZEB1", "ZCCHC24", "SNAI2"], down=[])
+g = pr.reversal_genes(lib, net, mod, kinds=["xpr", "oe"], min_cells=3)                                  # which gene perturbations move the module
+c = pr.reversal_compounds(lib, net, mod, lineage="breast", times=[24], min_cells=2, p="permutation")   # which compounds
+pr.compound_set_enrichment(c.effects(), top=100, direction="up")
 ```
-
-`module_score(activity, genes)` is the mean NES of the members weighted by `|NES|` (strongly active members count more, the scale stays that of a NES). `module_effects` / `module_compounds` are
-`perturbed_by` / `tf_in_compounds` for that score (same standardisation, aggregation and cache; all members in one pass, see `scan_regulators`); a module of one regulator gives exactly their tables.
-Members without a usable regulon are left out (`m.attrs["genes_used"]`, `c.meta["genes_used"]`).
 
 ## The compound signatures as matrices: `compound_matrix`
 
@@ -233,7 +232,7 @@ lib.compound_activity(net, cells=["AGS", "IM95"], regulators=["ZCCHC24", "ZEB1"]
 
 The simple matrix of this page: for each cell line one table regulators x compounds. The NES of every signature is computed with aREA (all networks integrated like metaVIPER), then the signatures of a compound in a cell line (all doses,
 replicates, plates) are summarised by the **median**; the cell lines are not pooled. Selection and `dose` / `how` / `min_signatures` as in `compound_matrix`. All compound functions
-(`tf_in_compounds`, `compound_matrix`, `compound_activity`, `compound_targets`, `module_compounds`, and `effect_concordance` for compounds) use **24 h by default** (`times=None` = all times; with several times the signatures of a
+(`tf_in_compounds`, `compound_matrix`, `compound_activity`, `compound_targets`, `reversal_compounds`, and `effect_concordance` for compounds) use **24 h by default** (`times=None` = all times; with several times the signatures of a
 compound at different times are pooled in one median in `tf_in_compounds`, the time is part of the column key in `compound_matrix` / `compound_activity`). Reason: in five cell lines with 6 h and 24 h signatures
 the time explains almost none of the variance of the NES of a compound within a cell line (a global shift ~0, compound-specific time effects 2-6 %), the dose trend 5-14 % of the variance within compound and time,
 and identical conditions (same compound, time and dose) agree only with r ~ 0.2-0.4 (ZCCHC24 0.26-0.44).
@@ -261,7 +260,7 @@ The stomach lines: AGS 10 227 of 10 643 knockouts and 532 of 708 compounds, IM95
 
 ## Summary over the cell lines: the CMap statistic (default)
 
-Wherever the cell lines of a perturbation are combined (`perturbed_by`, `tf_in_compounds`, `perturbation_targets`, `compound_targets`, `module_effects`, `module_compounds`, `effect_concordance`), `summary="maxquantile"` is the
+Wherever the cell lines of a perturbation are combined (`perturbed_by`, `tf_in_compounds`, `perturbation_targets`, `compound_targets`, `reversal_genes`, `reversal_compounds`, `effect_concordance`), `summary="maxquantile"` is the
 default: the **maximum quantile statistic of the CMap** (Subramanian et al., Cell 2017). The per-cell-line values (median over the signatures of the cell line, standardised within the cell line) are summarised by their
 upper (67th) and lower (33rd) quantile, and the one with the larger absolute value is kept (`Qhi` if `Qhi >= |Qlo|`, else `Qlo`). Unlike a mean, a median or Stouffer's z it is sensitive to a signal in a **subset** of the cell lines
 (a compound that acts in two of five lines is not averaged away); a signal that is the same in all lines gives the same value as any other summary. It is on the scale of the per-line values (not multiplied by the square root of the number of lines).

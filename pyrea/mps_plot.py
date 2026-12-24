@@ -7,12 +7,14 @@ import numpy as np
 import pandas as pd
 
 from .mps import DEFAULT_LR, DEFAULT_RL_METHOD, _kde, _larger_abs, lr_to_rl, relative_likelihood
+from .figstyle import FONT, small, PANEL_W, overview_size, panel_size
 
 __all__ = ["plot_mps_rank", "plot_mps_traits", "plot_rl_diagnostic"]
 
 _MUT, _WT = "#d62728", "#1f77b4"
 
 
+@small
 def plot_mps_rank(mps: pd.Series, mutated: pd.Series, lr: float = DEFAULT_LR, ax=None):
     """Samples rank-sorted by MPS, carriers marked (cf. Alvarez et al., Fig. 5a).
 
@@ -26,7 +28,7 @@ def plot_mps_rank(mps: pd.Series, mutated: pd.Series, lr: float = DEFAULT_LR, ax
         Likelihood ratio defining the shaded mutant / WT phenotype regions.
     """
     if ax is None:
-        _, ax = plt.subplots(figsize=(2.5, 2))
+        _, ax = plt.subplots(figsize=panel_size())
     s = mps.dropna().sort_values()
     carriers = np.flatnonzero(mutated.reindex(s.index).to_numpy() == 1)
     t = lr_to_rl(lr)
@@ -38,6 +40,7 @@ def plot_mps_rank(mps: pd.Series, mutated: pd.Series, lr: float = DEFAULT_LR, ax
     return ax
 
 
+@small
 def plot_mps_traits(gene: str, mutations: pd.DataFrame, activity: pd.DataFrame,
                     rpt: pd.DataFrame | None = None, lr: float = DEFAULT_LR,
                     bw_adjust: float = 1.0, method: str = DEFAULT_RL_METHOD,
@@ -77,11 +80,11 @@ def plot_mps_traits(gene: str, mutations: pd.DataFrame, activity: pd.DataFrame,
     if rpt is not None:
         panels["MPS (larger |RL|)"] = pd.Series(_larger_abs(panels["G"].to_numpy(), panels["RPT"].to_numpy()),
                                                 index=samples)
-    fig, axes = plt.subplots(1, len(panels), figsize=(2.6 * len(panels), 2.2), sharey=True, squeeze=False)
+    fig, axes = plt.subplots(1, len(panels), figsize=overview_size(len(panels)), sharey=True, squeeze=False)
     carriers = pd.Series(m.astype(int), index=samples)
     for ax, (name, rl) in zip(axes[0], panels.items()):
         plot_mps_rank(rl, carriers, lr=lr, ax=ax)
-        ax.set_title(name, fontsize=9)
+        ax.set_title(name, fontsize=FONT["title"])
         ax.set_ylabel("RL" if ax is axes[0, 0] else "")
     fig.suptitle(f"{gene}: {int(m.sum())} carriers, {int(wt.sum())} WT"
                  + ("" if bw_adjust == 1.0 else f", bandwidth x {bw_adjust:g}")
@@ -90,6 +93,7 @@ def plot_mps_traits(gene: str, mutations: pd.DataFrame, activity: pd.DataFrame,
     return fig
 
 
+@small
 def plot_rl_diagnostic(gene: str, mutations: pd.DataFrame, activity: pd.DataFrame,
                        rpt: pd.DataFrame | None = None, lr: float = DEFAULT_LR,
                        bw_adjust: float = 1.0, method: str = DEFAULT_RL_METHOD):
@@ -102,7 +106,7 @@ def plot_rl_diagnostic(gene: str, mutations: pd.DataFrame, activity: pd.DataFram
         samples = samples.intersection(t.columns, sort=False)
     m = mutations.loc[gene, samples].to_numpy() == 1
 
-    fig, axes = plt.subplots(2, len(traits), figsize=(4.5 * len(traits), 5.5),
+    fig, axes = plt.subplots(2, len(traits), figsize=overview_size(len(traits), 2),
                              sharex="col", squeeze=False)
     thr = lr_to_rl(lr)
     for j, (name, df) in enumerate(traits.items()):

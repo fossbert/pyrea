@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.patches import Rectangle
 from scipy.stats import spearmanr
+from .figstyle import FONT, small, PANEL_W, overview_size, panel_size
 
 __all__ = ["split_activity", "ActivitySplit"]
 
@@ -103,23 +104,24 @@ class ActivitySplit:
         return pd.DataFrame(rows).T
 
     # figures
+    @small
     def plot_correlations(self, ax=None, cmap: str = "RdBu_r", title: Optional[str] = None):
         """Matrix of the Spearman correlations between the parts of ``tf1`` (rows) and ``tf2`` (columns). Cells that share genes
         (circular) are hatched; read the others. The numbers are added with :meth:`add_correlation_values`."""
         mat, ov_ = self.matrix("rho"), self.matrix("target_overlap")
         if ax is None:
-            _, ax = plt.subplots(figsize=(3.6, 2.8))
+            _, ax = plt.subplots(figsize=(panel_size(cols=3, col_w=0.55, left=1.1)[0], panel_size(rows=3, row_h=0.5, bottom=0.8)[1]))
         lim = max(0.3, float(np.nanmax(np.abs(mat.to_numpy()))))
         im = ax.imshow(np.ma.masked_invalid(mat.to_numpy()), cmap=cmap, vmin=-lim, vmax=lim, aspect="auto")
         for i, a in enumerate(_PARTS):
             for j, b in enumerate(_PARTS):
                 if np.isfinite(ov_.loc[a, b]) and ov_.loc[a, b] > 0:
                     ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1, fill=False, hatch="////", edgecolor="0.35", lw=0))
-        ax.set_xticks(range(3), [f"{self.tf2}\n{p}" for p in _PARTS], fontsize=7)
-        ax.set_yticks(range(3), [f"{self.tf1} {p}" for p in _PARTS], fontsize=7)
-        ax.set_title(f"activity correlation (hatched: shared genes)" if title is None else title, loc="left", fontsize=8)
+        ax.set_xticks(range(3), [f"{self.tf2}\n{p}" for p in _PARTS], fontsize=FONT["tick"])
+        ax.set_yticks(range(3), [f"{self.tf1} {p}" for p in _PARTS], fontsize=FONT["tick"])
+        ax.set_title(f"activity correlation (hatched: shared genes)" if title is None else title, loc="left", fontsize=FONT["title"])
         cb = ax.figure.colorbar(im, ax=ax, fraction=0.05, pad=0.03)
-        cb.set_label("Spearman rho", fontsize=6)
+        cb.set_label("Spearman rho", fontsize=FONT["label"])
         cb.ax.tick_params(labelsize=6)
         ax._pyrea_matrix = mat
         return ax
@@ -135,11 +137,12 @@ class ActivitySplit:
         for i in range(3):
             for j in range(3):
                 if np.isfinite(vals[i, j]):
-                    props = dict(ha="center", va="center", fontsize=7, color="white" if abs(vals[i, j]) > 0.6 * lim else "black")
+                    props = dict(ha="center", va="center", fontsize=FONT["note"] + 0.5, color="white" if abs(vals[i, j]) > 0.6 * lim else "black")
                     props.update(text_kwargs)
                     ax.text(j, i, fmt.format(vals[i, j]), **props)
         return ax
 
+    @small
     def plot_scatter(self, part1: str = "unique", part2: str = "unique", ax=None, title: Optional[str] = None):
         """Activity of ``tf1`` from ``part1`` against ``tf2`` from ``part2``, one point per sample."""
         for p in (part1, part2):
@@ -149,10 +152,10 @@ class ActivitySplit:
         if a not in self.activity.index or b not in self.activity.index:
             raise ValueError(f"No activity for {a!r} / {b!r} (too few targets for VIPER?); see .parts")
         if ax is None:
-            _, ax = plt.subplots(figsize=(3.0, 3.0))
+            _, ax = plt.subplots(figsize=panel_size(height=PANEL_W))
         ax.scatter(self.activity.loc[a], self.activity.loc[b], s=8, color="#1f77b4", alpha=0.6, lw=0)
         ax.set(xlabel=f"{self.tf1}, {part1} targets", ylabel=f"{self.tf2}, {part2} targets")
-        ax.set_title(f"{part1} x {part2}" if title is None else title, loc="left", fontsize=8)
+        ax.set_title(f"{part1} x {part2}" if title is None else title, loc="left", fontsize=FONT["title"])
         return ax
 
     def add_scatter_stats(self, part1: str = "unique", part2: str = "unique", ax=None, loc: str = "upper left", **text_kwargs):

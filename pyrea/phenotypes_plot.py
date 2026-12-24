@@ -28,6 +28,7 @@ import textwrap
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from .figstyle import FONT, PANEL_H, PANEL_W, overview_size, panel_size, small
 from matplotlib.patches import Rectangle
 
 __all__ = ["plot_scores", "plot_scale_scatter", "plot_cross", "plot_auc", "plot_phenocopy", "group_colors",
@@ -86,6 +87,7 @@ def _pair_row(cmp, score: str, a: str, b: str):
     raise ValueError(f"No pairwise comparison of {a!r} and {b!r} for {score!r}")
 
 
+@small
 def plot_scores(cmp, score: str = "G", ax=None, seed: int = 0, title: str | None = None, colors: dict | None = None,
                 groups: list | None = None, reference: bool = True):
     """Distribution of one score (``"G"``, ``"RPT"`` or ``"MPS[<group>]"``) per group, one point per sample.
@@ -111,7 +113,7 @@ def plot_scores(cmp, score: str = "G", ax=None, seed: int = 0, title: str | None
     shown = _pick_groups(cmp, groups)
     order = ([cmp.reference] if reference else []) + shown
     if ax is None:
-        _, ax = plt.subplots(figsize=(1.0 + 0.9 * len(order), 2.6))
+        _, ax = plt.subplots(figsize=panel_size(cols=len(order), col_w=0.45, left=0.7))
     cols = group_colors(cmp, colors)
     rng = np.random.default_rng(seed)
     for i, g in enumerate(order):
@@ -123,9 +125,9 @@ def plot_scores(cmp, score: str = "G", ax=None, seed: int = 0, title: str | None
                    whiskerprops=dict(color="0.3", lw=0.8), capprops=dict(color="0.3", lw=0.8))
         ax.scatter(i + rng.uniform(-0.18, 0.18, len(y)), y, s=max(4, min(18, 900 / len(y))), color=cols[g],
                    alpha=0.75, lw=0, zorder=3)
-    ax.set_xticks(range(len(order)), [_label(cmp, g) for g in order], fontsize=7)
+    ax.set_xticks(range(len(order)), [_label(cmp, g) for g in order], fontsize=FONT["tick"])
     ax.set_ylabel(score)
-    ax.set_title(_title(cmp, score) if title is None else title, loc="left", fontsize=8)
+    ax.set_title(_title(cmp, score) if title is None else title, loc="left", fontsize=FONT["title"])
     ax._pyrea_order = order
     return ax
 
@@ -142,6 +144,7 @@ def _raise_top(ax, y: float, margin: float = 0.04) -> None:
         ax.set_ylim(lo, need)
 
 
+@small
 def add_group_stats(cmp, score: str = "G", ax=None, ci: bool = True, colors: dict | None = None,
                     exact_p: bool = False, **text_kwargs):
     """Write AUC (with its bootstrap interval if ``ci``) and the Mann-Whitney p of every group against the reference above its box.
@@ -176,6 +179,7 @@ def add_group_stats(cmp, score: str = "G", ax=None, ci: bool = True, colors: dic
     return ax
 
 
+@small
 def add_pair_stats(cmp, group_a: str, group_b: str, score: str = "G", ax=None, yoffset: float = 0.08,
                    auc: bool = True, exact_p: bool = False, line_kwargs: dict | None = None, **text_kwargs):
     """Bracket between two groups with the AUC and the Mann-Whitney p of their comparison (``cmp.pairwise``).
@@ -208,6 +212,7 @@ def add_pair_stats(cmp, group_a: str, group_b: str, score: str = "G", ax=None, y
     return ax
 
 
+@small
 def plot_scale_scatter(cmp, scale_a: str | None = None, scale_b: str | None = None, ax=None,
                        title: str | None = None, colors: dict | None = None, groups: list | None = None):
     """Every sample on the MPS scale of group A (x) and of group B (y).
@@ -223,7 +228,7 @@ def plot_scale_scatter(cmp, scale_a: str | None = None, scale_b: str | None = No
     scale_b = cmp.groups[1] if scale_b is None else scale_b
     _check_group(cmp, scale_a), _check_group(cmp, scale_b)
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.0, 3.0))
+        _, ax = plt.subplots(figsize=panel_size(height=PANEL_W))
     cols = group_colors(cmp, colors)
     sc = cmp.scores
     from .mps import lr_to_rl
@@ -238,13 +243,14 @@ def plot_scale_scatter(cmp, scale_a: str | None = None, scale_b: str | None = No
         ax.axvline(v, color="0.7", lw=0.5, ls=":")
         ax.axhline(v, color="0.7", lw=0.5, ls=":")
     ax.set(xlim=(-1.05, 1.05), ylim=(-1.05, 1.05), xlabel=f"RL, scale of {scale_a}", ylabel=f"RL, scale of {scale_b}")
-    ax.set_title(_title(cmp, "samples on both scales") if title is None else title, loc="left", fontsize=8)
+    ax.set_title(_title(cmp, "samples on both scales") if title is None else title, loc="left", fontsize=FONT["title"])
     ax.set_aspect("equal")
     ax.legend(frameon=False, fontsize=6, loc="lower right", handletextpad=0.2)
     ax._pyrea_scales = (scale_a, scale_b)
     return ax
 
 
+@small
 def add_scatter_stats(cmp, ax=None, scale_a: str | None = None, scale_b: str | None = None, loc: str = "upper left",
                       **text_kwargs):
     """AUC (against the reference) of every group on the two scales of :func:`plot_scale_scatter`, as a small text box.
@@ -269,6 +275,7 @@ def add_scatter_stats(cmp, ax=None, scale_a: str | None = None, scale_b: str | N
     return ax
 
 
+@small
 def plot_cross(cmp, ax=None, cmap: str = "RdBu_r", title: str | None = None, groups: list | None = None):
     """Matrix of the cross scoring (``cmp.cross``): AUC against the reference, with its interval and the share of samples with the mutant phenotype.
 
@@ -279,7 +286,7 @@ def plot_cross(cmp, ax=None, cmap: str = "RdBu_r", title: str | None = None, gro
     """
     names = _pick_groups(cmp, groups)
     if ax is None:
-        _, ax = plt.subplots(figsize=(1.6 + 1.5 * len(names), 1.2 + 0.9 * len(names)))
+        _, ax = plt.subplots(figsize=(panel_size(cols=len(names), col_w=0.5, left=1.1)[0], panel_size(rows=len(names), row_h=0.5, bottom=0.8)[1]))
     auc = np.full((len(names), len(names)), np.nan)
     for i, a in enumerate(names):
         for j, b in enumerate(names):
@@ -290,21 +297,22 @@ def plot_cross(cmp, ax=None, cmap: str = "RdBu_r", title: str | None = None, gro
         for j, b in enumerate(names):
             r = cmp.cross.loc[(a, b)] if (a, b) in cmp.cross.index else None
             if r is None or not np.isfinite(r["auc"]):
-                ax.text(j, i, "n/a", ha="center", va="center", fontsize=7, color="0.4")
+                ax.text(j, i, "n/a", ha="center", va="center", fontsize=FONT["note"] + 0.5, color="0.4")
                 continue
             if a == b:
                 ax.add_patch(Rectangle((j - 0.46, i - 0.46), 0.92, 0.92, fill=False, edgecolor="0.15", lw=1.3, ls="--"))
     ax._pyrea_cross = names
-    ax.set_xticks(range(len(names)), [_label(cmp, b) for b in names], fontsize=7)
-    ax.set_yticks(range(len(names)), [_wrap(f"scale of {a}", 12) for a in names], fontsize=7)
-    ax.set_xlabel("group scored (dashed frame: in-sample)", fontsize=7)
-    ax.set_title(_title(cmp, "AUC vs. reference on each scale") if title is None else title, loc="left", fontsize=8)
+    ax.set_xticks(range(len(names)), [_label(cmp, b) for b in names], fontsize=FONT["tick"])
+    ax.set_yticks(range(len(names)), [_wrap(f"scale of {a}", 12) for a in names], fontsize=FONT["tick"])
+    ax.set_xlabel("group scored (dashed frame: in-sample)", fontsize=FONT["label"])
+    ax.set_title(_title(cmp, "AUC vs. reference on each scale") if title is None else title, loc="left", fontsize=FONT["title"])
     cb = ax.figure.colorbar(im, ax=ax, fraction=0.05, pad=0.03)
-    cb.set_label("AUC (0.5 = no difference)", fontsize=6)
+    cb.set_label("AUC (0.5 = no difference)", fontsize=FONT["label"])
     cb.ax.tick_params(labelsize=6)
     return ax
 
 
+@small
 def add_cross_stats(cmp, ax=None, ci: bool = True, share: bool = True, **text_kwargs):
     """Write the AUC (with its interval if ``ci``) and the share of samples with the mutant phenotype (``share``) into the cells of :func:`plot_cross`."""
     ax = plt.gca() if ax is None else ax
@@ -319,23 +327,14 @@ def add_cross_stats(cmp, ax=None, ci: bool = True, share: bool = True, **text_kw
                 txt += f"\n[{r['auc_low']:.2f}, {r['auc_high']:.2f}]"
             if share and np.isfinite(r["frac_mutant_phenotype"]):
                 txt += f"\n{r['frac_mutant_phenotype']:.0%} mutant"
-            props = dict(ha="center", va="center", fontsize=7, color="white" if abs(r["auc"] - 0.5) > 0.3 else "black")
+            props = dict(ha="center", va="center", fontsize=FONT["note"] + 0.5, color="white" if abs(r["auc"] - 0.5) > 0.3 else "black")
             props.update(text_kwargs)
             ax.text(j, i, txt, **props)
     return ax
 
 
-def plot_auc(cmp, ax=None, scores: list | None = None, pairwise: bool = False, title: str | None = None,
-             colors: dict | None = None, groups: list | None = None):
-    """Forest plot of the AUC with its bootstrap interval, one row per group and score.
-
-    Filled markers: the group was not used to build the scale (G, RPT, or another group's MPS scale);
-    hollow: in-sample. The vertical line is 0.5 (no difference from the reference). ``pairwise=True`` adds
-    the group-against-group comparisons (grey). The Mann-Whitney p of every row is added with :func:`add_auc_p`.
-
-    ``scores`` selects the rows by score (``"G"``, ``"RPT"``, ``"MPS[<group>]"``; see ``cmp.score_names``), in the order
-    given; ``groups`` restricts the groups (default: all).
-    """
+def _auc_rows(cmp, scores, pairwise, groups):
+    """Rows of the AUC forest plot: the summary table, (group, score) rows and the pairwise rows."""
     s = cmp.summary.drop(index=cmp.reference, level=0, errors="ignore")
     avail = list(dict.fromkeys(s.index.get_level_values("score")))
     scores = avail if scores is None else list(scores)
@@ -348,9 +347,25 @@ def plot_auc(cmp, ax=None, scores: list | None = None, pairwise: bool = False, t
     if pairwise and len(cmp.pairwise):
         prow = [(a, b, sc) for sc in scores for (sc2, a, b) in cmp.pairwise.index
                 if sc2 == sc and a in shown and b in shown and np.isfinite(cmp.pairwise.loc[(sc, a, b), "auc"])]
+    return s, rows, prow
+
+
+@small
+def plot_auc(cmp, ax=None, scores: list | None = None, pairwise: bool = False, title: str | None = None,
+             colors: dict | None = None, groups: list | None = None):
+    """Forest plot of the AUC with its bootstrap interval, one row per group and score.
+
+    Filled markers: the group was not used to build the scale (G, RPT, or another group's MPS scale);
+    hollow: in-sample. The vertical line is 0.5 (no difference from the reference). ``pairwise=True`` adds
+    the group-against-group comparisons (grey). The Mann-Whitney p of every row is added with :func:`add_auc_p`.
+
+    ``scores`` selects the rows by score (``"G"``, ``"RPT"``, ``"MPS[<group>]"``; see ``cmp.score_names``), in the order
+    given; ``groups`` restricts the groups (default: all).
+    """
+    s, rows, prow = _auc_rows(cmp, scores, pairwise, groups)
     n = len(rows) + len(prow)
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.6, 0.9 + 0.22 * n))
+        _, ax = plt.subplots(figsize=panel_size(rows=n, row_h=0.14, bottom=0.7))
     cols = group_colors(cmp, colors)
     y = 0
     labels, pvals = [], []
@@ -358,8 +373,8 @@ def plot_auc(cmp, ax=None, scores: list | None = None, pairwise: bool = False, t
         r = s.loc[(g, sc)]
         insample = sc == f"MPS[{g}]"
         if np.isfinite(r.get("auc_low", np.nan)):
-            ax.hlines(y, r["auc_low"], r["auc_high"], color=cols[g], lw=1.4)
-        ax.plot(r["auc"], y, "o", ms=5, mfc="white" if insample else cols[g], mec=cols[g], mew=1.2, zorder=3)
+            ax.hlines(y, r["auc_low"], r["auc_high"], color=cols[g], lw=1.1)
+        ax.plot(r["auc"], y, "o", ms=4, mfc="white" if insample else cols[g], mec=cols[g], mew=1.0, zorder=3)
         labels.append(f"{g} | {sc}")
         pvals.append(r["p"])
         y += 1
@@ -372,15 +387,16 @@ def plot_auc(cmp, ax=None, scores: list | None = None, pairwise: bool = False, t
         pvals.append(r["p"])
         y += 1
     ax.axvline(0.5, color="0.4", lw=0.7, ls="--")
-    ax.set_yticks(range(len(labels)), labels, fontsize=6.5)
+    ax.set_yticks(range(len(labels)), labels, fontsize=FONT["tick"])
     ax.set_ylim(len(labels) - 0.5, -0.5)
     ax.set_xlim(0, 1)
-    ax.set_xlabel("AUC (95 % bootstrap interval)" if cmp.n_boot else "AUC", fontsize=7)
-    ax.set_title(_title(cmp, "AUC vs. reference") if title is None else title, loc="left", fontsize=8)
+    ax.set_xlabel("AUC (95 % bootstrap interval)" if cmp.n_boot else "AUC", fontsize=FONT["label"])
+    ax.set_title(_title(cmp, "AUC vs. reference") if title is None else title, loc="left", fontsize=FONT["title"])
     ax._pyrea_pvals = pvals
     return ax
 
 
+@small
 def add_auc_p(cmp, ax=None, exact_p: bool = False, **text_kwargs):
     """Write the Mann-Whitney p of every row of :func:`plot_auc` at the right edge (as tick labels of a twin axis)."""
     ax = plt.gca() if ax is None else ax
@@ -396,9 +412,10 @@ def add_auc_p(cmp, ax=None, exact_p: bool = False, **text_kwargs):
     return ax
 
 
+@small
 def plot_phenocopy(cmp, scale_a: str | None = None, scale_b: str | None = None, score: str = "G", figsize=None,
                    axes=None, stats: bool = False, colors: dict | None = None, pairs: list | None = None,
-                   scores: list | None = None, groups: list | None = None):
+                   scores: list | None = None, groups: list | None = None, pairwise: bool = False):
     """Four-panel overview: scores per group, samples on both scales, AUC matrix, AUC forest plot.
 
     With a single group the scatter and the matrix are left out (two panels).
@@ -419,17 +436,24 @@ def plot_phenocopy(cmp, scale_a: str | None = None, scale_b: str | None = None, 
         Rows of the forest plot (panel D), e.g. ``["G", "MPS[RHOA mut]"]`` (default: all scores).
     groups : list of str, optional
         Groups to show in all panels (default: all).
+    pairwise : bool
+        Add the group-against-group comparisons (grey) to the forest plot (panel D); default off, the panel then has one row per group and score.
     """
     shown = _pick_groups(cmp, groups)
     two = len(shown) >= 2
     need = 4 if two else 2
     fig = None
     if axes is None:
+        heights = [1, 1]
+        if two:                                                       # the forest plot decides the height of the lower row: its rows must stay readable
+            _, r1, r2 = _auc_rows(cmp, scores, pairwise, shown)
+            h_low = max(PANEL_H, panel_size(rows=len(r1) + len(r2), row_h=0.14, bottom=0.8)[1])
+            heights = [PANEL_H, h_low]
         if figsize is None:
-            figsize = (10.0, 6.6) if two else (7.2, 3.0)
+            figsize = (overview_size(2, 2)[0], sum(heights)) if two else overview_size(2, 1)
         fig = plt.figure(figsize=figsize, constrained_layout=True)
         if two:
-            gs = fig.add_gridspec(2, 2, width_ratios=[1, 1.25])
+            gs = fig.add_gridspec(2, 2, width_ratios=[1, 1.25], height_ratios=heights)
             axes = [fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[1, 1])]
         else:
             gs = fig.add_gridspec(1, 2)
@@ -445,7 +469,7 @@ def plot_phenocopy(cmp, scale_a: str | None = None, scale_b: str | None = None, 
         plot_scores(cmp, score, ax=axes[0], title=f"{score} activity of {cmp.target}", colors=colors, groups=shown)
         plot_scale_scatter(cmp, scale_a, scale_b, ax=axes[1], title="samples on both MPS scales", colors=colors, groups=shown)
         plot_cross(cmp, ax=axes[2], title="cross scoring: AUC vs. reference", groups=shown)
-        plot_auc(cmp, ax=axes[3], pairwise=True, title="AUC with bootstrap interval", colors=colors, scores=scores, groups=shown)
+        plot_auc(cmp, ax=axes[3], pairwise=pairwise, title="AUC with bootstrap interval", colors=colors, scores=scores, groups=shown)
         if stats:
             add_group_stats(cmp, score, ax=axes[0], colors=colors)
             for a, b in pairs or []:
@@ -454,7 +478,7 @@ def plot_phenocopy(cmp, scale_a: str | None = None, scale_b: str | None = None, 
             add_cross_stats(cmp, ax=axes[2])
             add_auc_p(cmp, ax=axes[3])
         for ax, letter in zip(axes, "ABCD"):
-            ax.annotate(letter, (-0.02, 1.13), xycoords="axes fraction", fontsize=10, fontweight="bold")
+            ax.annotate(letter, (-0.02, 1.13), xycoords="axes fraction", fontsize=8, fontweight="bold")
     else:
         plot_scores(cmp, score, ax=axes[0], title=f"{score} activity of {cmp.target}", colors=colors, groups=shown)
         plot_auc(cmp, ax=axes[1], title="AUC with bootstrap interval", colors=colors, scores=scores, groups=shown)

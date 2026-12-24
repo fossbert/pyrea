@@ -84,14 +84,14 @@ class PhenotypeComparison:
 
     def plot(self, scale_a: Optional[str] = None, scale_b: Optional[str] = None, score: str = "G", figsize=None,
              axes=None, stats: bool = False, colors: Optional[dict] = None, pairs: Optional[list] = None,
-             scores: Optional[list] = None, groups: Optional[list] = None):
+             scores: Optional[list] = None, groups: Optional[list] = None, pairwise: bool = False):
         """Four-panel overview (``plot_scores``, ``plot_scale_scatter``, ``plot_cross``, ``plot_auc``).
 
         Returns the figure, or the list of axes if ``axes`` (4, or 2 with a single group) is given.
         ``stats=True`` adds all statistics (for a figure that goes into a manuscript). ``scores`` selects the rows of
-        the forest plot (see ``score_names``), ``groups`` the groups shown in all panels."""
+        the forest plot (see ``score_names``), ``groups`` the groups shown in all panels, ``pairwise=True`` adds the group-against-group rows to the forest plot."""
         from .phenotypes_plot import plot_phenocopy
-        return plot_phenocopy(self, scale_a, scale_b, score, figsize, axes, stats, colors, pairs, scores, groups)
+        return plot_phenocopy(self, scale_a, scale_b, score, figsize, axes, stats, colors, pairs, scores, groups, pairwise)
 
     def plot_scores(self, score: str = "G", ax=None, seed: int = 0, title: Optional[str] = None,
                     colors: Optional[dict] = None, groups: Optional[list] = None, reference: bool = True):

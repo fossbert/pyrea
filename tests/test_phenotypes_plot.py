@@ -214,7 +214,7 @@ def test_selecting_scores_and_groups(setup):
 def test_overview_with_selected_scores_and_groups(setup):
     groups, act, rpt = setup
     cmp = pr.compare_phenotypes(groups, "TGT", act, rpt, n_boot=30)
-    fig = cmp.plot(scores=["G", "MPS[A]"], groups=["A", "C"], stats=True)
+    fig = cmp.plot(scores=["G", "MPS[A]"], groups=["A", "C"], stats=True, pairwise=True)
     forest = [ax for ax in fig.axes if ax.get_title(loc="left").startswith("AUC with")][0]
     assert [t.get_text() for t in forest.get_yticklabels()] == ["A | G", "C | G", "A | MPS[A]", "C | MPS[A]",
                                                                  "A vs C | G", "A vs C | MPS[A]"]

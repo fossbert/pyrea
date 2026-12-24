@@ -19,6 +19,7 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
+from .figstyle import FONT, small, PANEL_W, overview_size, panel_size
 
 __all__ = ["plot_heatmap", "add_heatmap_values", "plot_scatter", "add_scatter_stats", "plot_upset", "add_upset_counts",
            "plot_matrix", "add_hits"]
@@ -31,6 +32,7 @@ def _signs_label(signs) -> str:
     return f"{signs[0]} / {signs[1]}"
 
 
+@small
 def plot_heatmap(ov, metric: str = "jaccard", signs: tuple = ("+", "+"), ax=None, cmap: str = "Blues",
                  title: str | None = None):
     """Regulator x regulator heatmap of one ``metric`` for one tail combination (``signs`` = tail of the row / column regulator).
@@ -39,17 +41,18 @@ def plot_heatmap(ov, metric: str = "jaccard", signs: tuple = ("+", "+"), ax=None
     """
     mat = ov.matrix(metric, signs)
     if ax is None:
-        _, ax = plt.subplots(figsize=(1.6 + 0.6 * len(ov.tfs), 1.2 + 0.6 * len(ov.tfs)))
+        _, ax = plt.subplots(figsize=panel_size(rows=len(ov.tfs), cols=len(ov.tfs), row_h=0.2, col_w=0.2, left=1.0, bottom=0.8))
     im = ax.imshow(np.ma.masked_invalid(mat.to_numpy()), cmap=cmap, aspect="auto")
-    ax.set_xticks(range(len(ov.tfs)), mat.columns, rotation=45, ha="right", fontsize=7)
-    ax.set_yticks(range(len(ov.tfs)), mat.index, fontsize=7)
-    ax.set_title(f"{metric}, tails {_signs_label(signs)}" if title is None else title, loc="left", fontsize=8)
+    ax.set_xticks(range(len(ov.tfs)), mat.columns, rotation=45, ha="right", fontsize=FONT["tick"])
+    ax.set_yticks(range(len(ov.tfs)), mat.index, fontsize=FONT["tick"])
+    ax.set_title(f"{metric}, tails {_signs_label(signs)}" if title is None else title, loc="left", fontsize=FONT["title"])
     cb = ax.figure.colorbar(im, ax=ax, fraction=0.05, pad=0.03)
     cb.ax.tick_params(labelsize=6)
     ax._pyrea_matrix = mat
     return ax
 
 
+@small
 def add_heatmap_values(ov, ax=None, fmt: str = "{:.2f}", **text_kwargs):
     """Write the values of :func:`plot_heatmap` into its cells (``fmt``, e.g. ``"{:.1e}"`` for p-values)."""
     ax = plt.gca() if ax is None else ax
@@ -68,6 +71,7 @@ def add_heatmap_values(ov, ax=None, fmt: str = "{:.2f}", **text_kwargs):
     return ax
 
 
+@small
 def plot_matrix(mo, value: str = "fold", signs: tuple | None = None, ax=None, cmap: str = "Blues", title: str | None = None):
     """Networks (rows) x pairs (columns) heatmap of one column of ``mo.table`` (a :class:`MultiOverlap`) for one tail combination.
 
@@ -76,17 +80,18 @@ def plot_matrix(mo, value: str = "fold", signs: tuple | None = None, ax=None, cm
     mat = mo.matrix(value, signs)
     signs = mo._default_signs(signs)
     if ax is None:
-        _, ax = plt.subplots(figsize=(1.8 + 0.5 * mat.shape[1], 1.0 + 0.25 * mat.shape[0]))
+        _, ax = plt.subplots(figsize=panel_size(rows=mat.shape[0], cols=mat.shape[1], row_h=0.13, col_w=0.17, left=1.0, bottom=0.8))
     im = ax.imshow(np.ma.masked_invalid(mat.to_numpy(dtype=float)), cmap=cmap, aspect="auto")
-    ax.set_xticks(range(mat.shape[1]), mat.columns, rotation=45, ha="right", fontsize=7)
-    ax.set_yticks(range(mat.shape[0]), mat.index, fontsize=7)
-    ax.set_title(f"{value}, tails {_signs_label(signs)}" if title is None else title, loc="left", fontsize=8)
+    ax.set_xticks(range(mat.shape[1]), mat.columns, rotation=45, ha="right", fontsize=FONT["tick"])
+    ax.set_yticks(range(mat.shape[0]), mat.index, fontsize=FONT["tick"])
+    ax.set_title(f"{value}, tails {_signs_label(signs)}" if title is None else title, loc="left", fontsize=FONT["title"])
     cb = ax.figure.colorbar(im, ax=ax, fraction=0.05, pad=0.03)
     cb.ax.tick_params(labelsize=6)
     ax._pyrea_multi = (mat, signs)
     return ax
 
 
+@small
 def add_hits(mo, ax=None, q: float = 0.05, fold_min: float = 2.0, min_overlap: int = 3, p: str = "auto", marker: str = "*",
              **text_kwargs):
     """After :func:`plot_matrix`: put ``marker`` into the cells that are hits (see :meth:`MultiOverlap.hits`)."""
@@ -106,12 +111,13 @@ def add_hits(mo, ax=None, q: float = 0.05, fold_min: float = 2.0, min_overlap: i
         i, j = row.get(r["network"]), col.get(f"{r['tf1']} | {r['tf2']}")
         if i is None or j is None:
             continue
-        props = dict(ha="center", va="center", fontsize=8, color="white" if vals[i, j] > mid else "black")
+        props = dict(ha="center", va="center", fontsize=FONT["note"] + 0.5, color="white" if vals[i, j] > mid else "black")
         props.update(text_kwargs)
         ax.text(j, i, marker, **props)
     return ax
 
 
+@small
 def plot_scatter(ov, tf1: str, tf2: str, ax=None, value: str = "likelihood", label_top: int = 0, title: str | None = None):
     """Strength of the shared targets of two regulators: x = ``tf1``, y = ``tf2``.
 
@@ -125,7 +131,7 @@ def plot_scatter(ov, tf1: str, tf2: str, ax=None, value: str = "likelihood", lab
         raise ValueError("value must be 'likelihood' or 'mor'")
     sh = ov.shared(tf1, tf2)
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.2, 3.2))
+        _, ax = plt.subplots(figsize=panel_size(height=PANEL_W))
     col = np.where(sh["concordant"], _CONCORDANT, np.where((sh["sign1"] == "0") | (sh["sign2"] == "0"), _ZERO, _DISCORDANT))
     x, y = sh[f"{value}1"].to_numpy(), sh[f"{value}2"].to_numpy()
     if value == "mor":
@@ -141,7 +147,7 @@ def plot_scatter(ov, tf1: str, tf2: str, ax=None, value: str = "likelihood", lab
     ax.plot(lim, lim, color="0.6", lw=0.5, ls=":")
     ax.set(xlim=lim, ylim=lim, xlabel=f"{value}, {tf1}", ylabel=f"{value}, {tf2}")
     ax.set_aspect("equal")
-    ax.set_title(f"{len(sh)} shared targets" if title is None else title, loc="left", fontsize=8)
+    ax.set_title(f"{len(sh)} shared targets" if title is None else title, loc="left", fontsize=FONT["title"])
     ax.legend(handles=[Line2D([0], [0], marker="o", ls="", color=_CONCORDANT, ms=4, label="concordant"),
                        Line2D([0], [0], marker="o", ls="", color=_DISCORDANT, ms=4, label="discordant")],
               frameon=False, fontsize=6, loc="lower right", handletextpad=0.2)
@@ -153,6 +159,7 @@ def plot_scatter(ov, tf1: str, tf2: str, ax=None, value: str = "likelihood", lab
     return ax
 
 
+@small
 def add_scatter_stats(ov, tf1: str, tf2: str, ax=None, loc: str = "upper left", **text_kwargs):
     """Overlap, expected number, fold and p (permutation if computed, else hypergeometric) of every tail combination of the
     pair, plus the sign agreement of the shared targets, as a small text box."""
@@ -195,6 +202,7 @@ def _tail_sets(ov) -> dict:
     return out
 
 
+@small
 def plot_upset(ov, ax=None, sets=None, max_bars: int = 15, min_size: int = 1, title: str | None = None,
                colors: dict | None = None):
     """Intersections of the regulon tails (UpSet style) on one Axes: bars = number of targets that are in exactly these sets
@@ -218,7 +226,7 @@ def plot_upset(ov, ax=None, sets=None, max_bars: int = 15, min_size: int = 1, ti
     if not ranked:
         raise ValueError("No intersection reaches min_size")
     if ax is None:
-        _, ax = plt.subplots(figsize=(0.55 * len(ranked) + 1.8, 2.6 + 0.2 * len(names)))
+        _, ax = plt.subplots(figsize=panel_size(rows=len(names), cols=len(ranked), row_h=0.14, col_w=0.17, left=1.3, bottom=1.6))
     palette = {n: _PALETTE[i % len(_PALETTE)] for i, n in enumerate(names)}
     palette.update(colors or {})
     top = max(c for c, _ in ranked)
@@ -239,12 +247,13 @@ def plot_upset(ov, ax=None, sets=None, max_bars: int = 15, min_size: int = 1, ti
     ax.set_yticks([t for t in ax.get_yticks() if 0 <= t <= top * 1.1])
     ax.spines[["top", "right", "bottom"]].set_visible(False)
     ax.spines["left"].set_bounds(0, top * 1.1)
-    ax.set_ylabel("targets", fontsize=7)
-    ax.set_title("intersections of regulon tails" if title is None else title, loc="left", fontsize=8)
+    ax.set_ylabel("targets", fontsize=FONT["label"])
+    ax.set_title("intersections of regulon tails" if title is None else title, loc="left", fontsize=FONT["title"])
     ax._pyrea_upset = [(i, c) for i, (c, _) in enumerate(ranked)]
     return ax
 
 
+@small
 def add_upset_counts(ov, ax=None, **text_kwargs):
     """Write the number of targets above each bar of :func:`plot_upset`."""
     ax = plt.gca() if ax is None else ax

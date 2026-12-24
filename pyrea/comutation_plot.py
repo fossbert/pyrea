@@ -24,6 +24,7 @@ import numpy as np
 from scipy.stats import mannwhitneyu, t as t_dist
 
 from .comutation import _cliff
+from .figstyle import FONT, small, PANEL_W, overview_size, panel_size
 
 __all__ = ["plot_cells", "plot_interaction", "plot_effects", "plot_comutation", "cell_colors",
            "add_cell_stats", "add_interaction_stats", "add_effect_p"]
@@ -66,6 +67,7 @@ def _values(res, score: str, cell: str) -> np.ndarray:
     return res.scores.loc[res.scores["cell"] == cell, score].to_numpy(dtype=float)
 
 
+@small
 def plot_cells(res, score: str = "G", ax=None, seed: int = 0, title: str | None = None, colors: dict | None = None):
     """Score of the target per cell (neither, D only, C only, D+C), one point per sample, boxplot behind.
 
@@ -73,7 +75,7 @@ def plot_cells(res, score: str = "G", ax=None, seed: int = 0, title: str | None 
     """
     _check_score(res, score)
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.4, 2.7))
+        _, ax = plt.subplots(figsize=panel_size())
     cols = cell_colors(res, colors)
     rng = np.random.default_rng(seed)
     for i, k in enumerate(res.cell_names):
@@ -88,10 +90,11 @@ def plot_cells(res, score: str = "G", ax=None, seed: int = 0, title: str | None 
     ax.set_xticks(range(len(res.cell_names)),
                   [f"{_wrap(k)}\n(n={int(res.cells.loc[k, 'n'])})" for k in res.cell_names], fontsize=6.5)
     ax.set_ylabel(score)
-    ax.set_title(_title(res, score) if title is None else title, loc="left", fontsize=8)
+    ax.set_title(_title(res, score) if title is None else title, loc="left", fontsize=FONT["title"])
     return ax
 
 
+@small
 def add_cell_stats(res, group_a: str, group_b: str, score: str = "G", ax=None, yoffset: float = 0.08,
                    exact_p: bool = False, line_kwargs: dict | None = None, **text_kwargs):
     """Bracket between two cells of :func:`plot_cells` with Cliff's delta (``group_a`` > ``group_b``) and the Mann-Whitney p.
@@ -126,6 +129,7 @@ def add_cell_stats(res, group_a: str, group_b: str, score: str = "G", ax=None, y
     return ax
 
 
+@small
 def plot_interaction(res, score: str = "G", ax=None, title: str | None = None, colors: dict | None = None):
     """Interaction plot: mean of the score (``1 - alpha`` interval) of the four cells.
 
@@ -135,7 +139,7 @@ def plot_interaction(res, score: str = "G", ax=None, title: str | None = None, c
     """
     _check_score(res, score)
     if ax is None:
-        _, ax = plt.subplots(figsize=(2.8, 2.7))
+        _, ax = plt.subplots(figsize=panel_size(width=2.3))
     cols = cell_colors(res, colors)
     nn, d_only, c_only, both = res.cell_names
     series = [(f"{res.partner} absent", (nn, d_only), cols[nn], -0.03), (f"{res.partner} present", (c_only, both), cols[both], 0.03)]
@@ -150,14 +154,15 @@ def plot_interaction(res, score: str = "G", ax=None, title: str | None = None, c
             xs.append(x + shift), ms.append(m), los.append(m - half), his.append(m + half)
         ax.errorbar(xs, ms, yerr=[np.array(ms) - np.array(los), np.array(his) - np.array(ms)], color=col, marker="o", ms=4,
                     lw=1.2, capsize=2, label=label)
-    ax.set_xticks([0, 1], [f"no {_wrap(res.driver, 8)}", _wrap(res.driver, 8)], fontsize=7)
+    ax.set_xticks([0, 1], [f"no {_wrap(res.driver, 8)}", _wrap(res.driver, 8)], fontsize=FONT["tick"])
     ax.set_xlim(-0.4, 1.4)
     ax.set_ylabel(f"mean {score}")
-    ax.set_title(_title(res, "interaction") if title is None else title, loc="left", fontsize=8)
+    ax.set_title(_title(res, "interaction") if title is None else title, loc="left", fontsize=FONT["title"])
     ax.legend(frameon=False, fontsize=6, loc="upper left")
     return ax
 
 
+@small
 def add_interaction_stats(res, score: str = "G", ax=None, loc: str = "lower right", **text_kwargs):
     """Interaction coefficient ``D:C`` of the linear model with its interval and p-values (permutation and HC3) as a text box,
     plus the smallest interaction the design could detect. ``loc``: ``"upper left"``, ``"upper right"``, ``"lower left"`` or ``"lower right"``."""
@@ -181,6 +186,7 @@ def add_interaction_stats(res, score: str = "G", ax=None, loc: str = "lower righ
     return ax
 
 
+@small
 def plot_effects(res, ax=None, scores: list | None = None, contrasts: list | None = None, title: str | None = None):
     """Forest plot of the rank-based effects: Cliff's delta with its bootstrap interval, one row per contrast and score.
 
@@ -196,7 +202,7 @@ def plot_effects(res, ax=None, scores: list | None = None, contrasts: list | Non
     contrasts = [c for c in _CONTRASTS if c in res.effects.index.get_level_values("contrast")] if contrasts is None else list(contrasts)
     rows = [(s, c) for c in contrasts for s in scores if (s, c) in res.effects.index]
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.8, 0.9 + 0.2 * len(rows)))
+        _, ax = plt.subplots(figsize=panel_size(rows=len(rows), row_h=0.15, bottom=0.7))
     palette = {"C within D": _CELL_COLORS[3], "C within not-D": _CELL_COLORS[2], "D within C": _CELL_COLORS[3], "D within not-C": _CELL_COLORS[1]}
     labels, pvals = [], []
     for y, (s, c) in enumerate(rows):
@@ -213,15 +219,16 @@ def plot_effects(res, ax=None, scores: list | None = None, contrasts: list | Non
         labels.append(f"{label} | {s}")
         pvals.append(np.nan if inter else r["p"])
     ax.axvline(0, color="0.4", lw=0.7, ls="--")
-    ax.set_yticks(range(len(labels)), labels, fontsize=6.5)
+    ax.set_yticks(range(len(labels)), labels, fontsize=FONT["tick"])
     ax.set_ylim(len(labels) - 0.5, -0.5)
     ax.set_xlim(-1.05, 1.05)
-    ax.set_xlabel("Cliff's delta" + (" (95 % bootstrap interval)" if res.n_boot else ""), fontsize=7)
-    ax.set_title(_title(res, "effects") if title is None else title, loc="left", fontsize=8)
+    ax.set_xlabel("Cliff's delta" + (" (95 % bootstrap interval)" if res.n_boot else ""), fontsize=FONT["label"])
+    ax.set_title(_title(res, "effects") if title is None else title, loc="left", fontsize=FONT["title"])
     ax._pyrea_pvals = pvals
     return ax
 
 
+@small
 def add_effect_p(res, ax=None, exact_p: bool = False, **text_kwargs):
     """Mann-Whitney p of every simple effect of :func:`plot_effects` at the right edge (blank for interactions)."""
     ax = plt.gca() if ax is None else ax
@@ -237,6 +244,7 @@ def add_effect_p(res, ax=None, exact_p: bool = False, **text_kwargs):
     return ax
 
 
+@small
 def plot_comutation(res, score: str = "G", figsize=None, axes=None, stats: bool = False, colors: dict | None = None,
                     scores: list | None = None):
     """Three-panel overview: score per cell, interaction plot, forest plot of the effects.
@@ -252,7 +260,7 @@ def plot_comutation(res, score: str = "G", figsize=None, axes=None, stats: bool 
     """
     fig = None
     if axes is None:
-        fig = plt.figure(figsize=figsize or (11.0, 3.3), constrained_layout=True)
+        fig = plt.figure(figsize=figsize or overview_size(3, 1), constrained_layout=True)
         gs = fig.add_gridspec(1, 3, width_ratios=[1.0, 0.8, 1.5])
         axes = [fig.add_subplot(gs[0, i]) for i in range(3)]
     axes = list(axes)
@@ -267,9 +275,9 @@ def plot_comutation(res, score: str = "G", figsize=None, axes=None, stats: bool 
         add_interaction_stats(res, score, ax=axes[1])
         add_effect_p(res, ax=axes[2])
     for ax, letter in zip(axes, "ABC"):
-        ax.annotate(letter, (-0.02, 1.13), xycoords="axes fraction", fontsize=10, fontweight="bold")
+        ax.annotate(letter, (-0.02, 1.13), xycoords="axes fraction", fontsize=8, fontweight="bold")
     if fig is None:
         return axes
     adj = f"; adjusted for {', '.join(res.covariates)}" if res.covariates else ""
-    fig.suptitle(f"{res.target}: effect of {res.partner} with and without {res.driver}{adj}", fontsize=8, x=0.01, ha="left")
+    fig.suptitle(f"{res.target}: effect of {res.partner} with and without {res.driver}{adj}", fontsize=FONT["title"], x=0.01, ha="left")
     return fig

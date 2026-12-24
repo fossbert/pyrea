@@ -13,7 +13,6 @@ Questions this answers for a candidate (e.g. ZEB1 or ZCCHC24):
 - :func:`perturbed_by`: for a regulator whose gene has no perturbation: the perturbation of which genes changes its activity most?
 - :func:`tf_in_compounds`: which compounds raise or lower its activity, and which mechanisms of action are enriched?
 - :func:`compound_targets`: the reverse: which regulators does a compound change?
-- :func:`module_effects` / :func:`module_compounds`: the same questions for a module (weighted mean NES) of several regulators.
 - :func:`effect_concordance`: do two regulators respond alike to the same perturbations, more than random regulator pairs of the network?
 """
 
@@ -34,7 +33,7 @@ from scipy.stats import fisher_exact, false_discovery_control, mannwhitneyu, nor
 from .area_numpy import compact_regulons, metaviper, rank_transform, _nes_of
 
 __all__ = ["LincsLibrary", "LincsNetworks", "RankedEffects", "TfResponse", "tf_response", "perturbation_targets", "perturbed_by",
-           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators", "module_score", "module_effects", "module_compounds", "compound_targets", "CompoundMatrices", "signature_strength"]
+           "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators", "compound_targets", "CompoundMatrices", "signature_strength"]
 
 _KINDS = {"trt_oe": "oe", "trt_xpr": "xpr", "trt_cp": "cp", "oe": "oe", "xpr": "xpr", "cp": "cp"}
 _REQUIRED = ("sig_id", "cell_iname")
@@ -1092,63 +1091,6 @@ def tf_in_compounds(lib: LincsLibrary, tf: str, networks: LincsNetworks, cells: 
     act = _scan(lib, tf, list(s.index), networks, use, network_map, mvws, size, cache_dir, n_jobs)
     agg = _compound_table(lib, s, act, min_cells, summary)
     return RankedEffects(agg, {"what": f"compounds changing {tf}", "tf": tf, "n_signatures": len(s), "summary": summary})
-
-
-# ---------------------------------------------------------------------- modules of regulators
-def module_score(activity: pd.DataFrame, genes: Optional[Sequence[str]] = None) -> pd.Series:
-    """Score of a **module** of regulators per column (signature, cell line): the mean of their NES weighted by ``|NES|`` (``sum(NES*|NES|) / sum(|NES|)``),
-    so that strongly active members count more and the score keeps the scale of a NES. ``activity``: regulators x signatures; ``genes``: the members
-    (those not in ``activity`` are ignored); missing where no member has a value."""
-    A = activity if genes is None else activity.loc[[g for g in dict.fromkeys(map(str, genes)) if g in activity.index]]
-    if len(A) == 0:
-        raise ValueError("None of the module genes is in the activity matrix")
-    w = A.abs()
-    return (A * w).sum(axis=0, min_count=1) / w.sum(axis=0, min_count=1)
-
-
-def module_effects(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence[str], kinds: Sequence[str] = ("xpr", "oe"),
-                   cells: "str | Sequence[str] | None" = None, min_cells: int = 3, use: Optional[Sequence[str]] = None,
-                   network_map: Optional[Mapping[str, Sequence[str]]] = None, mvws: float = 1.0, size: int = 4000,
-                   cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1, summary: str = "maxquantile") -> pd.DataFrame:
-    """The perturbation of which genes changes a **module** of regulators (:func:`module_score` of ``genes``)? Like :func:`perturbed_by` for one regulator:
-    the module score of the signatures is standardised within cell line and kind, summarised per perturbed gene by the median per cell line and
-    Stouffer's z. All members are scanned in one pass (:func:`scan_regulators`; ``cache_dir`` is shared with :func:`perturbed_by`).
-
-    Returns a DataFrame (``kind``, ``gene``, ``z``, ``z_median``, ``n_cells``, ``n_signatures``, ``frac_same_sign``, ``p``, ``q``, ``in_module``: the gene is a
-    member). ``attrs["genes_used"]`` lists the members with a usable regulon.
-    """
-    genes = list(dict.fromkeys(map(str, genes)))
-    scans = scan_regulators(lib, genes, networks, kinds=kinds, cells=cells, use=use, network_map=network_map, mvws=mvws, size=size, cache_dir=cache_dir,
-                            qc_pass=qc_pass, n_jobs=n_jobs)
-    if not scans:
-        raise ValueError(f"No signatures of the kinds {list(kinds)}")
-    parts, used = [], set()
-    for kind, nes in scans.items():
-        used |= set(nes.index)
-        s = lib.signatures(kind, cell=cells, qc_pass=qc_pass)
-        agg = _perturbation_table(s, module_score(nes), kind, min_cells, summary)
-        agg["in_module"] = agg["gene"].str.upper().isin([g.upper() for g in genes])
-        parts.append(agg)
-    out = pd.concat(parts, ignore_index=True)
-    out.attrs["genes_used"] = sorted(used)
-    return out
-
-
-def module_compounds(lib: LincsLibrary, networks: LincsNetworks, genes: Sequence[str], cells: "str | Sequence[str] | None" = None,
-                     lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None,
-                     min_cells: int = 2, use: Optional[Sequence[str]] = None, network_map: Optional[Mapping[str, Sequence[str]]] = None,
-                     mvws: float = 1.0, size: int = 4000, cache_dir: Union[str, Path, None] = None, qc_pass: bool = True, n_jobs: int = 1,
-                     summary: str = "maxquantile") -> RankedEffects:
-    """Which compounds raise or lower a **module** of regulators (:func:`module_score` of ``genes``)? Like :func:`tf_in_compounds` for one regulator (same
-    standardisation within cell line and time, median per cell line, Stouffer's z; same selection arguments and shared cache), all members in one pass."""
-    genes = list(dict.fromkeys(map(str, genes)))
-    scans = scan_regulators(lib, genes, networks, kinds=["cp"], cells=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose,
-                            use=use, network_map=network_map, mvws=mvws, size=size, cache_dir=cache_dir, qc_pass=qc_pass, n_jobs=n_jobs)
-    if "cp" not in scans:
-        raise ValueError("No compound signatures for this selection")
-    s = lib.signatures("cp", cell=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose, qc_pass=qc_pass)
-    agg = _compound_table(lib, s, module_score(scans["cp"]), min_cells, summary)
-    return RankedEffects(agg, {"what": "compounds changing the module", "genes": genes, "genes_used": sorted(scans["cp"].index), "n_signatures": len(s)})
 
 
 # ---------------------------------------------------------------------- the regulators a compound changes

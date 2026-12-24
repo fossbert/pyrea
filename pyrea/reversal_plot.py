@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from .figstyle import FONT, small, panel_size
 from .reversal import Module, module_reversal
 
 __all__ = ["plot_reversal", "add_reversal_stats", "plot_reversal_stack", "plot_reversal_summary", "plot_fidelity"]
@@ -47,6 +48,7 @@ def _running_sum(values: np.ndarray, hits: np.ndarray, weight: float = 1.0) -> n
     return np.cumsum(inc)
 
 
+@small
 def plot_reversal(signature: pd.Series, module: Module, ax=None, curves: bool = True, gradient: bool = True, title: Optional[str] = None,
                   label_regulators: Optional[Sequence[str]] = None, up_color: str = UP_COLOR, down_color: str = DOWN_COLOR):
     """One signature (regulator -> activity, e.g. the NES of a compound) with the module: two rows of bars give the positions of the activated (red, top) and the inactivated (blue, bottom)
@@ -59,7 +61,7 @@ def plot_reversal(signature: pd.Series, module: Module, ax=None, curves: bool = 
     n = len(names)
     up, dn = _positions(names, module.up), _positions(names, module.down)
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.2, 2.6))
+        _, ax = plt.subplots(figsize=panel_size())
     ax.set_xlim(-0.5, n - 0.5)
     ax.set_xticks([])
     if curves:
@@ -70,8 +72,8 @@ def plot_reversal(signature: pd.Series, module: Module, ax=None, curves: bool = 
                 es = int(np.abs(rs).argmax())
                 ax.plot([es, es], [0, rs[es]], color=col, lw=0.7, ls="--")
         ax.axhline(0, color="0.3", lw=0.5)
-        ax.set_ylabel("enrichment score", fontsize=7)
-        ax.tick_params(labelsize=6)
+        ax.set_ylabel("enrichment score", fontsize=FONT["label"])
+        ax.tick_params(labelsize=FONT["tick"])
     else:
         ax.set_yticks([])
     for sp in ("top", "right"):
@@ -87,21 +89,22 @@ def plot_reversal(signature: pd.Series, module: Module, ax=None, curves: bool = 
             if g in names:
                 i = int(np.flatnonzero(names == g)[0])
                 col = up_color if g in module.up else down_color
-                top.annotate(g, (i, 1.0), xytext=(0, 2), textcoords="offset points", rotation=90, fontsize=5, color=col, ha="center", va="bottom", annotation_clip=False)
+                top.annotate(g, (i, 1.0), xytext=(0, 2), textcoords="offset points", rotation=90, fontsize=FONT["note"], color=col, ha="center", va="bottom", annotation_clip=False)
     if gradient:
         strip = ax.inset_axes([0, -0.11, 1, 0.07], sharex=ax)
         lim = np.nanpercentile(np.abs(vals), 98) or 1.0
         strip.imshow(vals[None, :], aspect="auto", cmap="RdBu_r", vmin=-lim, vmax=lim, extent=(-0.5, n - 0.5, 0, 1))
         strip.axis("off")
-        ax.annotate("most inactivated", (0, -0.17), xycoords="axes fraction", fontsize=6, ha="left", va="top", color="0.25")
-        ax.annotate("most activated", (1, -0.17), xycoords="axes fraction", fontsize=6, ha="right", va="top", color="0.25")
+        ax.annotate("most inactivated", (0, -0.17), xycoords="axes fraction", fontsize=FONT["note"], ha="left", va="top", color="0.25")
+        ax.annotate("most activated", (1, -0.17), xycoords="axes fraction", fontsize=FONT["note"], ha="right", va="top", color="0.25")
     if title:
-        ax.set_title(title, loc="left", fontsize=8, pad=22 + (18 if label_regulators else 0))
+        ax.set_title(title, loc="left", fontsize=FONT["title"], pad=22 + (18 if label_regulators else 0))
     ax._reversal = (names, vals, up, dn)
     return ax
 
 
-def add_reversal_stats(ax, nes: float, p: float, loc: str = "upper right", label: bool = True, fontsize: float = 7):
+@small
+def add_reversal_stats(ax, nes: float, p: float, loc: str = "upper right", label: bool = True, fontsize: float = FONT["note"] + 0.5):
     """Write NES and p (and the verdict, ``label``: inversion or mimicry) into a panel of :func:`plot_reversal`."""
     verdict = "inversion" if nes < 0 else "mimicry"
     col = DOWN_COLOR if nes < 0 else UP_COLOR
@@ -113,6 +116,7 @@ def add_reversal_stats(ax, nes: float, p: float, loc: str = "upper right", label
     return ax
 
 
+@small
 def plot_reversal_stack(signatures: pd.DataFrame, module: Module, ax=None, stats: Optional[pd.DataFrame] = None, order: str = "nes", n: Optional[int] = None,
                         labels: Optional[Sequence[str]] = None, up_color: str = UP_COLOR, down_color: str = DOWN_COLOR, show_stats: bool = True):
     """Many signatures under each other (Mundi 2023, Fig. 2B): one row per signature (``signatures``: regulators x signatures, e.g. the compounds of a cell line), the activated regulators of the module
@@ -128,7 +132,7 @@ def plot_reversal_stack(signatures: pd.DataFrame, module: Module, ax=None, stats
     if not cols:
         raise ValueError("No signature to draw")
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.6, 0.28 * len(cols) + 0.6))
+        _, ax = plt.subplots(figsize=panel_size(rows=len(cols), row_h=0.17, bottom=0.55))
     nrow = len(cols)
     nreg = int(signatures[cols].dropna(how="any").shape[0])
     ax.set_xlim(0, nreg)
@@ -142,7 +146,7 @@ def plot_reversal_stack(signatures: pd.DataFrame, module: Module, ax=None, stats
             ax.vlines(up + 0.5, r + 0.1, r + 0.5, color=up_color, lw=0.8)
         if len(dn):
             ax.vlines(dn + 0.5, r + 0.5, r + 0.9, color=down_color, lw=0.8)
-    ax.set_yticks(np.arange(nrow) + 0.5, [lab[c] for c in cols], fontsize=7)
+    ax.set_yticks(np.arange(nrow) + 0.5, [lab[c] for c in cols], fontsize=FONT["tick"])
     ax.set_xticks([])
     for sp in ax.spines.values():
         sp.set_visible(False)
@@ -150,15 +154,16 @@ def plot_reversal_stack(signatures: pd.DataFrame, module: Module, ax=None, stats
     if show_stats:
         for r, c in enumerate(cols):
             nes, p = st.loc[c, "nes"], st.loc[c, "p_inversion" if st.loc[c, "nes"] < 0 else "p_mimic"] if "p_inversion" in st else st.loc[c, "p_analytic"]
-            ax.text(1.01, r + 0.5, f"{nes:.1f}", transform=ax.get_yaxis_transform(), fontsize=6.5, va="center", ha="left", color=down_color if nes < 0 else up_color, fontweight="bold")
-            ax.text(1.12, r + 0.5, _fmt_p(float(p)).replace("p = ", ""), transform=ax.get_yaxis_transform(), fontsize=6, va="center", ha="left", color="0.3")
-        ax.text(1.01, -0.35, "NES", transform=ax.get_yaxis_transform(), fontsize=6.5, ha="left", va="bottom", color="0.2")
-        ax.text(1.12, -0.35, "p", transform=ax.get_yaxis_transform(), fontsize=6.5, ha="left", va="bottom", color="0.2")
-    ax.annotate("most inactivated", (0, 1.0), xycoords="axes fraction", xytext=(0, 3), textcoords="offset points", fontsize=6, ha="left", va="bottom", color="0.25")
-    ax.annotate("most activated", (1, 1.0), xycoords="axes fraction", xytext=(0, 3), textcoords="offset points", fontsize=6, ha="right", va="bottom", color="0.25")
+            ax.text(1.01, r + 0.5, f"{nes:.1f}", transform=ax.get_yaxis_transform(), fontsize=FONT["tick"], va="center", ha="left", color=down_color if nes < 0 else up_color, fontweight="bold")
+            ax.text(1.12, r + 0.5, _fmt_p(float(p)).replace("p = ", ""), transform=ax.get_yaxis_transform(), fontsize=FONT["note"], va="center", ha="left", color="0.3")
+        ax.text(1.01, -0.35, "NES", transform=ax.get_yaxis_transform(), fontsize=FONT["tick"], ha="left", va="bottom", color="0.2")
+        ax.text(1.12, -0.35, "p", transform=ax.get_yaxis_transform(), fontsize=FONT["tick"], ha="left", va="bottom", color="0.2")
+    ax.annotate("most inactivated", (0, 1.0), xycoords="axes fraction", xytext=(0, 3), textcoords="offset points", fontsize=FONT["note"], ha="left", va="bottom", color="0.25")
+    ax.annotate("most activated", (1, 1.0), xycoords="axes fraction", xytext=(0, 3), textcoords="offset points", fontsize=FONT["note"], ha="right", va="bottom", color="0.25")
     return ax
 
 
+@small
 def plot_reversal_summary(result, n: int = 15, ax=None, direction: str = "inversion", label_col: Optional[str] = None, annotate: Optional[str] = "moa",
                           alpha: float = 0.05, cell_colors: Optional[dict] = None, star: str = "p"):
     """The ``n`` strongest compounds (or genes) of a :class:`~pyrea.ReversalResult`, most inverting at the top (``direction="mimic"``: most mimicking): the bar is the integrated ``z`` (negative = inversion),
@@ -167,7 +172,7 @@ def plot_reversal_summary(result, n: int = 15, ax=None, direction: str = "invers
     lab = label_col or ("compound" if "compound" in t.columns else "gene")
     labels = [f"{r[lab]}" + (f" ({r['dose']:g} uM)" if "dose" in t.columns and pd.notna(r.get("dose")) else "") + (f" [{r['kind']}]" if "kind" in t.columns else "") for _, r in t.iterrows()]
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.6, 0.22 * len(t) + 0.8))
+        _, ax = plt.subplots(figsize=panel_size(rows=len(t), row_h=0.15, bottom=0.8))
     y = np.arange(len(t))
     ax.barh(y, t["z"], color=[DOWN_COLOR if z < 0 else UP_COLOR for z in t["z"]], height=0.55, alpha=0.85)
     bc = result.by_cell
@@ -187,28 +192,29 @@ def plot_reversal_summary(result, n: int = 15, ax=None, direction: str = "invers
         raise ValueError("star must be 'p' or 'q'")
     scol = f"{star}_{'inversion' if direction == 'inversion' else 'mimic'}"
     scol = scol if scol in t.columns else star
-    ax.set_yticks(y, [lab + (" *" if p < alpha else "") for lab, p in zip(labels, t[scol])], fontsize=7)
+    ax.set_yticks(y, [lab + (" *" if p < alpha else "") for lab, p in zip(labels, t[scol])], fontsize=FONT["tick"])
     ax.invert_yaxis()
     ax.axvline(0, color="0.3", lw=0.6)
-    ax.set_xlabel("integrated z  (negative: the module is inverted)", fontsize=7)
-    ax.tick_params(axis="x", labelsize=6.5)
+    ax.set_xlabel("integrated z  (negative: module inverted)", fontsize=FONT["label"])
+    ax.tick_params(axis="x", labelsize=FONT["tick"])
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
     if annotate and annotate in t.columns:
         for i, v in enumerate(t[annotate].fillna("").astype(str)):
             ax.text(1.02, i, v[:34], transform=ax.get_yaxis_transform(), fontsize=5.5, va="center", ha="left", color="0.4")
     handles = [plt.Line2D([], [], marker="o", ls="", ms=3.5, color=colors[c], label=c) for c in cells]
-    ax.legend(handles=handles, fontsize=6, frameon=False, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=min(len(cells), 4), handletextpad=0.2, columnspacing=0.8, borderaxespad=0.2)
+    ax.legend(handles=handles, fontsize=FONT["note"], frameon=False, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=min(len(cells), 4), handletextpad=0.2, columnspacing=0.8, borderaxespad=0.2)
     return ax
 
 
+@small
 def plot_fidelity(fid: pd.DataFrame, n: int = 25, ax=None, labels: Optional[pd.Series] = None, groups: Optional[pd.Series] = None, mark: Optional[Sequence[str]] = None,
                   color_by: Optional[pd.Series] = None, palette: Optional[dict] = None, alpha: float = 0.05, stars: bool = False):
     """Which cell lines carry the module (:func:`~pyrea.module_fidelity`)? Without ``groups``: the ``n`` lines with the highest NES as bars (``labels``: line -> name; ``color_by``: line -> category, e.g. the
     transcriptional subtype; ``mark``: lines to highlight with a ring, e.g. those in LINCS; ``stars=True`` adds a star to ``p_same < alpha``). With ``groups`` (line -> group, e.g. the lineage): the NES of all lines per group
     as strip + median, groups ordered by the median."""
     if ax is None:
-        _, ax = plt.subplots(figsize=(3.2, 0.2 * (n if groups is None else fid.index.map(groups).nunique()) + 0.9))
+        _, ax = plt.subplots(figsize=panel_size(rows=(min(n, len(fid)) if groups is None else fid.index.map(groups).nunique()), row_h=0.14, bottom=0.6))
     if groups is not None:
         g = pd.Series(groups).reindex(fid.index)
         order = fid["nes"].groupby(g).median().sort_values().index
@@ -217,9 +223,9 @@ def plot_fidelity(fid: pd.DataFrame, n: int = 25, ax=None, labels: Optional[pd.S
             v = fid.loc[g == name, "nes"]
             ax.scatter(v, i + rng.uniform(-0.25, 0.25, len(v)), s=4, color="0.35", alpha=0.6, lw=0)
             ax.plot([v.median()] * 2, [i - 0.38, i + 0.38], color="crimson", lw=1.4)
-        ax.set_yticks(range(len(order)), [f"{o} (n={int((g == o).sum())})" for o in order], fontsize=6.5)
+        ax.set_yticks(range(len(order)), [f"{o} (n={int((g == o).sum())})" for o in order], fontsize=FONT["tick"])
         ax.axvline(0, color="0.3", lw=0.5)
-        ax.set_xlabel("module NES (positive: carries the module)", fontsize=7)
+        ax.set_xlabel("module NES (positive: carries the module)", fontsize=FONT["label"])
     else:
         t = fid.sort_values("nes", ascending=False).head(n)
         pal = palette or {}
@@ -231,21 +237,21 @@ def plot_fidelity(fid: pd.DataFrame, n: int = 25, ax=None, labels: Optional[pd.S
         y = np.arange(len(t))
         ax.barh(y, t["nes"], color=cols, height=0.65)
         names = [str(labels.get(i, i)) if labels is not None else str(i) for i in t.index]
-        ax.set_yticks(y, names, fontsize=6.5)
+        ax.set_yticks(y, names, fontsize=FONT["tick"])
         ax.invert_yaxis()
         if mark is not None:
             for i, idx in enumerate(t.index):
                 if idx in set(mark):
-                    ax.plot(t["nes"].iloc[i], i, "o", ms=7, mfc="none", mec="k", mew=0.8)
+                    ax.plot(t["nes"].iloc[i], i, "o", ms=6, mfc="none", mec="k", mew=0.8)
         if stars and "p_same" in t:
             for i, flag in enumerate(t["p_same"] < alpha):
                 if flag:
-                    ax.text(t["nes"].iloc[i], i, " *", va="center", fontsize=8)
+                    ax.text(t["nes"].iloc[i], i, " *", va="center", fontsize=FONT["label"])
         ax.axvline(0, color="0.3", lw=0.5)
-        ax.set_xlabel("module NES (positive: the line carries the module)", fontsize=7)
+        ax.set_xlabel("module NES (positive: line carries the module)", fontsize=FONT["label"])
         if cats is not None:
-            ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for c in pal.values()], labels=list(pal), fontsize=6, frameon=False, loc="lower right")
-    ax.tick_params(axis="x", labelsize=6.5)
+            ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for c in pal.values()], labels=list(pal), fontsize=FONT["note"], frameon=False, loc="lower right")
+    ax.tick_params(axis="x", labelsize=FONT["tick"])
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
     return ax
