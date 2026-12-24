@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Mapping, Optional, Sequence, Union
 
+import warnings
+
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
@@ -195,14 +197,63 @@ def _stouffer(z: np.ndarray, w: Optional[np.ndarray] = None) -> float:
     return float((w * z[ok]).sum() / np.sqrt((w ** 2).sum()))
 
 
+def _permutation_p(use: pd.DataFrame, zcol: str, gkeys: Sequence[str], blocks: Sequence[str], summary: str, n_perm: int, seed: int) -> pd.DataFrame:
+    """Permutation p of the compound / gene statistic. Null hypothesis: the identity of the perturbation does not matter. Within every block (cell line, time, kind) the
+    ``z`` values (with their weights) of the signatures are shuffled among the signatures, the integration (Stouffer) and the summary over the cell lines are repeated, and the
+    permuted statistics are compared with the observed ones (counters only, nothing is stored). Group sizes and the cell lines in which a group was measured stay as observed.
+    Returns one row per group with ``p_inversion`` (permuted statistic <= observed) and ``p_mimic`` (>=), both ``(1 + count) / (n_perm + 1)``."""
+    gid = use.groupby(list(gkeys), dropna=False).ngroup().to_numpy()
+    first = use.assign(_g=gid).drop_duplicates("_g").sort_values("_g")
+    P = int(gid.max()) + 1
+    cells = pd.factorize(use["cell"])[0]
+    C = int(cells.max()) + 1
+    z = use[zcol].to_numpy(dtype=float)
+    w = use["w"].to_numpy(dtype=float)
+    bad = ~np.isfinite(z)
+    z = np.where(bad, 0.0, z)
+    w = np.where(bad, 0.0, w)
+    code = gid * C + cells
+    bid = use.groupby(list(blocks), dropna=False).ngroup().to_numpy()
+    blk = [np.flatnonzero(bid == b) for b in range(int(bid.max()) + 1)]
+
+    def stat(zz, ww):
+        sw = np.bincount(code, weights=ww * zz, minlength=P * C).reshape(P, C)
+        s2 = np.bincount(code, weights=ww ** 2, minlength=P * C).reshape(P, C)
+        M = np.full((P, C), np.nan)
+        pos = s2 > 0
+        M[pos] = sw[pos] / np.sqrt(s2[pos])
+        return _stat_matrix(M, summary)[0]
+
+    obs = stat(z, w)
+    le = np.zeros(P)
+    ge = np.zeros(P)
+    rng = np.random.default_rng(seed)
+    for _ in range(n_perm):
+        zz, ww = z.copy(), w.copy()
+        for ix in blk:
+            pi = rng.permutation(ix)
+            zz[ix], ww[ix] = z[pi], w[pi]
+        st = stat(zz, ww)
+        le += st <= obs
+        ge += st >= obs
+    out = first[list(gkeys)].reset_index(drop=True)
+    out["p_inversion"] = (1 + le) / (n_perm + 1)
+    out["p_mimic"] = (1 + ge) / (n_perm + 1)
+    return out
+
+
 def _reversal_core(lib: LincsLibrary, networks: LincsNetworks, module: Module, sel: pd.DataFrame, keycol: str, dose: str, integrate: str, summary: str, weight: Optional[str],
-                   null: str, n_random: int, min_cells: int, regulators, size: int, n_jobs: int, seed: int, extra_group: Sequence[str] = ()) -> tuple:
+                   null: str, n_random: int, min_cells: int, regulators, size: int, n_jobs: int, seed: int, extra_group: Sequence[str] = (), order: str = "module", p: str = "empirical", n_perm: int = 100_000) -> tuple:
     """Shared engine of :func:`reversal_compounds` and :func:`reversal_genes`: module NES per signature, standardisation, integration over the signatures of a group within a cell line, over the cell lines."""
     sel = sel.assign(key=sel[keycol].astype(str))
     ids_all = list(sel.index)
-    parts = []
+    parts, acts = [], []
     for a in range(0, len(ids_all), size):
-        parts.append(module_reversal(lib.activity(ids_all[a:a + size], networks, regulators=regulators, n_jobs=n_jobs), module, n_random=n_random, seed=seed))
+        act = lib.activity(ids_all[a:a + size], networks, regulators=regulators, n_jobs=n_jobs)
+        parts.append(module_reversal(act, module, n_random=n_random, seed=seed))
+        if order == "activity":
+            acts.append(act.astype("float32"))
+    A = pd.concat(acts, axis=1) if order == "activity" else None
     sig = pd.concat(parts).loc[ids_all].join(sel[["key", "cell", "time", "dose"] + list(extra_group)])
     gcols = ["cell", "time"] + list(extra_group)
     grp = sig.groupby(gcols, dropna=False)["nes"]
@@ -215,9 +266,31 @@ def _reversal_core(lib: LincsLibrary, networks: LincsNetworks, module: Module, s
     else:
         use = sig
     keys = ["cell", "key"] + list(extra_group) + (["dose"] if dose == "each" else [])
+    zint = None
+    if order == "activity":                      # integrate the regulator activity of a group first, then test the module on the integrated profile
+        cols = []
+        for key, g in use.groupby(keys, dropna=False):
+            X = A[g.index].to_numpy(dtype=float)
+            if integrate == "stouffer":
+                w = g["w"].to_numpy(dtype=float)
+                v = (np.nan_to_num(X) * w).sum(axis=1) / np.sqrt((w ** 2).sum())
+            else:
+                v = np.nanmedian(X, axis=1)
+            cols.append(v)
+        gi = use.groupby(keys, dropna=False).ngroup()
+        first = use.assign(_g=gi.to_numpy()).drop_duplicates("_g").set_index("_g").sort_index()
+        Agg = pd.DataFrame(np.column_stack(cols), index=A.index, columns=first.index)
+        r = module_reversal(Agg, module, n_random=n_random, seed=seed)
+        r = r.join(first[["cell", "time"] + list(extra_group)])
+        gg = r.groupby(gcols, dropna=False)["nes"]
+        r["z_rel"] = (r["nes"] - gg.transform("mean")) / gg.transform("std").replace(0, np.nan)
+        zint = r[zcol].to_dict()
     rows = []
     for key, g in use.groupby(keys, dropna=False):
-        zc = _stouffer(g[zcol].to_numpy(), g["w"].to_numpy()) if integrate == "stouffer" else float(np.nanmedian(g[zcol].to_numpy()))
+        if zint is not None:
+            zc = zint[int(gi.loc[g.index[0]])]
+        else:
+            zc = _stouffer(g[zcol].to_numpy(), g["w"].to_numpy()) if integrate == "stouffer" else float(np.nanmedian(g[zcol].to_numpy()))
         rows.append(dict(zip(keys, key if isinstance(key, tuple) else (key,)), z=zc, n_signatures=len(g), frac_inverting=float((g["nes"] < 0).mean()),
                          doses=",".join(f"{d:g}" for d in sorted(g["dose"].dropna().unique()))))
     bycell = pd.DataFrame(rows)
@@ -226,13 +299,28 @@ def _reversal_core(lib: LincsLibrary, networks: LincsNetworks, module: Module, s
     stat, k = _stat_matrix(M.to_numpy(), summary)
     tab = pd.DataFrame({"z": stat, "z_stouffer": _stat_matrix(M.to_numpy(), "stouffer")[0], "z_median": M.median(axis=1).to_numpy(), "n_cells": k}, index=M.index)
     tab["p"] = _summary_p(stat, k, bycell["z"].to_numpy(), summary)
+    if p == "permutation":
+        if order != "module" or integrate != "stouffer":
+            raise ValueError("p='permutation' needs order='module' and integrate='stouffer'")
+        pp = _permutation_p(use, zcol, gkeys, gcols, summary, n_perm, seed)
+        tab = tab.reset_index().merge(pp, on=gkeys, how="left").set_index(gkeys)
+        tab["p"] = np.minimum(1.0, 2 * np.minimum(tab["p_inversion"], tab["p_mimic"]))
+        tab["q_inversion"] = _bh(tab["p_inversion"].to_numpy())
+        tab["q_mimic"] = _bh(tab["p_mimic"].to_numpy())
+        floor = len(tab) / (n_perm + 1)
+        if floor >= 0.05:
+            warnings.warn(f"{len(tab)} groups and {n_perm} permutations: the smallest attainable q is {floor:.3f}; use a larger n_perm for q < 0.05")
     tab = tab.join(bycell.groupby(gkeys).agg(n_signatures=("n_signatures", "sum"), frac_inverting=("frac_inverting", "mean")))
     tab = tab[tab["n_cells"] >= min_cells].reset_index()
     tab["q"] = _bh(tab["p"].to_numpy())
     return tab, bycell, sig
 
 
-def _check(dose, integrate, weight, null, n_random):
+def _check(dose, integrate, weight, null, n_random, order="module", p="empirical"):
+    if p not in ("empirical", "permutation"):
+        raise ValueError("p must be 'empirical' or 'permutation'")
+    if order not in ("module", "activity"):
+        raise ValueError("order must be 'module' or 'activity'")
     if dose not in ("pool", "min", "max", "each"):
         raise ValueError("dose must be 'pool', 'min', 'max' or 'each'")
     if integrate not in ("stouffer", "median"):
@@ -249,7 +337,7 @@ def reversal_compounds(lib: LincsLibrary, networks: LincsNetworks, module: Modul
                        lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None,
                        dose: str = "pool", integrate: str = "stouffer", summary: str = "maxquantile", weight: Optional[str] = None,
                        null: str = "signatures", n_random: int = 1000, min_cells: int = 1, regulators: Optional[Sequence[str]] = None, size: int = 1500, n_jobs: int = 1,
-                       seed: int = 0, qc_pass: bool = True) -> ReversalResult:
+                       seed: int = 0, qc_pass: bool = True, order: str = "module", p: str = "empirical", n_perm: int = 100_000) -> ReversalResult:
     """Which compounds invert the module in the chosen cell lines?
 
     For every compound signature the protein activity of all regulators (aREA over the networks) is tested against the module (:func:`module_reversal`); the standardised
@@ -263,14 +351,20 @@ def reversal_compounds(lib: LincsLibrary, networks: LincsNetworks, module: Modul
     (no integration over doses; the table has a ``dose`` column). ``times`` as in the other compound functions (24 h by default). ``null``: ``"signatures"`` (default)
     integrates ``z_rel``, the module NES standardised against the other signatures of the same cell line and time; ``"random_modules"`` integrates ``z``, the NES standardised against ``n_random``
     random modules of the same size (see the module docstring: too narrow for a coherent module).
+    ``p``: ``"empirical"`` (default) the p of the summary from the pooled per-line values; ``"permutation"`` shuffles the signatures among the compounds within every cell line
+    and time (``n_perm``, default 100 000; counters only), repeats integration and summary, and gives ``p_inversion`` / ``p_mimic`` and the BH values ``q_inversion`` / ``q_mimic``
+    (``p`` is two-sided, ``q`` from it); needs ``order="module"`` and ``integrate="stouffer"``. The smallest attainable q is ``N / (n_perm + 1)`` (a warning if that is >= 0.05).
+    ``order``: ``"module"`` (default) tests the module on every signature and integrates the results (above); ``"activity"`` first integrates the **regulator activity** (NES) of
+    the signatures of a compound within the cell line (Stouffer or median, ``weight`` as above; per dose with ``dose="each"``), then tests the module once on this integrated
+    profile and standardises against the profiles of the other compounds of the cell line and time (less noise per test; opposite effects of different doses can cancel).
     The module regulators must be regulators of ``networks`` (``module.regulators`` vs ``networks.regulators()``): all regulators of the networks form the ranking (``regulators`` limits it).
     """
-    _check(dose, integrate, weight, null, n_random)
+    _check(dose, integrate, weight, null, n_random, order, p)
     sel = lib.signatures("cp", cell=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose, qc_pass=qc_pass)
     if sel.empty:
         raise ValueError("No compound signatures for this selection")
     sel = sel.assign(pid=(sel["pert_id"] if "pert_id" in sel else sel["pert"]).astype(str))
-    tab, bycell, sig = _reversal_core(lib, networks, module, sel, "pid", dose, integrate, summary, weight, null, n_random, min_cells, regulators, size, n_jobs, seed)
+    tab, bycell, sig = _reversal_core(lib, networks, module, sel, "pid", dose, integrate, summary, weight, null, n_random, min_cells, regulators, size, n_jobs, seed, order=order, p=p, n_perm=n_perm)
     info = lib.compound_info(tab["key"])
     tab = tab.rename(columns={"key": "pert_id"})
     tab.insert(1, "compound", info["cmap_name"].to_numpy())
@@ -279,7 +373,7 @@ def reversal_compounds(lib: LincsLibrary, networks: LincsNetworks, module: Modul
     bycell = bycell.rename(columns={"key": "pert_id"})
     bycell.insert(1, "compound", lib.compound_info(bycell["pert_id"])["cmap_name"].to_numpy())
     sig = sig.rename(columns={"key": "pert_id"})
-    meta = {"dose": dose, "integrate": integrate, "summary": summary, "weight": weight, "null": null, "times": None if times is None else list(times), "n_random": n_random,
+    meta = {"dose": dose, "integrate": integrate, "summary": summary, "weight": weight, "null": null, "order": order, "p": p, "n_perm": n_perm, "times": None if times is None else list(times), "n_random": n_random,
             "n_signatures": len(sig), "cells": sorted(sel["cell"].unique()), "module": repr(module), "what": "compounds"}
     return ReversalResult(tab, bycell, sig.reset_index(names="sig_id"), module, meta)
 
@@ -287,12 +381,12 @@ def reversal_compounds(lib: LincsLibrary, networks: LincsNetworks, module: Modul
 def reversal_genes(lib: LincsLibrary, networks: LincsNetworks, module: Module, kinds: Sequence[str] = ("xpr", "oe"), cells: "str | Sequence[str] | None" = None,
                    lineage: "str | Sequence[str] | None" = None, integrate: str = "stouffer", summary: str = "maxquantile", weight: Optional[str] = None,
                    null: str = "signatures", n_random: int = 1000, min_cells: int = 1, regulators: Optional[Sequence[str]] = None, size: int = 1500, n_jobs: int = 1,
-                   seed: int = 0, qc_pass: bool = True) -> ReversalResult:
+                   seed: int = 0, qc_pass: bool = True, order: str = "module", p: str = "empirical", n_perm: int = 100_000) -> ReversalResult:
     """Which genetic perturbations invert (``xpr``: knockout) or mimic the module, and which genes mimic it when overexpressed (``oe``)? As :func:`reversal_compounds` for the
     perturbation of a gene: the module NES of every signature is standardised within cell line and kind, the signatures of a gene (constructs, replicates) in a cell line are
     integrated (Stouffer or median), the cell lines summarised (CMap statistic). The table has one row per gene and ``kind``; ``in_module`` flags the genes of the module itself. A **knockout that
     inverts** the module and an **overexpression that mimics** it point at upstream drivers of the state."""
-    _check("pool", integrate, weight, null, n_random)
+    _check("pool", integrate, weight, null, n_random, order, p)
     parts, rows = [], []
     for kind in kinds:
         s = lib.signatures(kind, cell=cells, lineage=lineage, qc_pass=qc_pass)
@@ -303,13 +397,13 @@ def reversal_genes(lib: LincsLibrary, networks: LincsNetworks, module: Module, k
         raise ValueError(f"No signatures of the kinds {list(kinds)} for this selection")
     sel = pd.concat(parts)
     tab, bycell, sig = _reversal_core(lib, networks, module, sel, "key", "pool", integrate, summary, weight, null, n_random, min_cells, regulators, size, n_jobs, seed,
-                                      extra_group=("kind_",))
+                                      extra_group=("kind_",), order=order, p=p, n_perm=n_perm)
     tab = tab.rename(columns={"key": "gene", "kind_": "kind"})
     tab["in_module"] = tab["gene"].str.upper().isin([g.upper() for g in module.regulators])
     tab = tab.sort_values("z").reset_index(drop=True)
     bycell = bycell.rename(columns={"key": "gene", "kind_": "kind"})
     sig = sig.rename(columns={"key": "gene", "kind_": "kind"})
-    meta = {"dose": "pool", "integrate": integrate, "summary": summary, "weight": weight, "null": null, "kinds": list(kinds), "n_random": n_random, "n_signatures": len(sig),
+    meta = {"dose": "pool", "integrate": integrate, "summary": summary, "weight": weight, "null": null, "order": order, "p": p, "n_perm": n_perm, "kinds": list(kinds), "n_random": n_random, "n_signatures": len(sig),
             "cells": sorted(sel["cell"].unique()), "module": repr(module), "what": "genes"}
     return ReversalResult(tab, bycell, sig.reset_index(names="sig_id"), module, meta)
 

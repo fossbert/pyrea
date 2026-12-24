@@ -71,7 +71,22 @@ def test_reversal_compounds_finds_the_planted_inverters_and_integrates_doses(wor
     assert st.meta["summary"] == "stouffer" and st.top(1)["pert_id"].iloc[0] == "BRD-006"
     enr = pr.compound_set_enrichment(res.effects(), top=2, direction="down")
     assert len(enr) >= 0
-    for bad in ({"dose": "x"}, {"integrate": "mean"}, {"weight": "x"}, {"null": "x"}, {"null": "random_modules", "n_random": 0}):
+    act = pr.reversal_compounds(lib, net, mod, n_random=0, order="activity")                                           # integrate the activity first, then test the module
+    assert act.meta["order"] == "activity" and act.top(1)["pert_id"].iloc[0] == "BRD-006" and act.top(1)["z"].iloc[0] < 0
+    assert len(set(act.top(3, "mimic")["pert_id"]) & {f"BRD-{c:03d}" for c in (0, 2, 4)}) >= 2 and len(act.table) == len(res.table) and len(act.by_signature) == len(res.by_signature)
+    acm = pr.reversal_compounds(lib, net, mod, n_random=0, order="activity", integrate="median", dose="each")
+    assert "dose" in acm.table.columns and len(acm.table) == 2 * len(res.table)
+    fast_all = pr.reversal_compounds(lib, net, mod, n_random=0)
+    perm = pr.reversal_compounds(lib, net, mod, n_random=0, p="permutation", n_perm=300, seed=2)                         # permutation p
+    assert {"p_inversion", "p_mimic", "q_inversion", "q_mimic"} <= set(perm.table.columns) and perm.meta["p"] == "permutation"
+    assert np.allclose(perm.table.set_index("pert_id")["z"].sort_index(), fast_all.table.set_index("pert_id")["z"].sort_index()) and (perm.table["p_inversion"] >= 1 / 301).all()
+    assert perm.table.set_index("pert_id").loc["BRD-006", "p_inversion"] < 0.05 and np.allclose(perm.table["p"], np.minimum(1, 2 * perm.table[["p_inversion", "p_mimic"]].min(axis=1)))
+    with pytest.warns(UserWarning, match="smallest attainable q"):
+        pr.reversal_compounds(lib, net, mod, n_random=0, p="permutation", n_perm=20)
+    for bad in ({"p": "x"}, {"p": "permutation", "integrate": "median"}, {"p": "permutation", "order": "activity"}):
+        with pytest.raises(ValueError):
+            pr.reversal_compounds(lib, net, mod, n_random=0, n_perm=10, **bad)
+    for bad in ({"order": "x"}, {"dose": "x"}, {"integrate": "mean"}, {"weight": "x"}, {"null": "x"}, {"null": "random_modules", "n_random": 0}):
         with pytest.raises(ValueError):
             pr.reversal_compounds(lib, net, mod, **bad)
     with pytest.raises(ValueError, match="No compound signatures"):
@@ -102,6 +117,9 @@ def test_reversal_genes_knockouts_invert_and_overexpression_mimics(world):
     oe = t[(t["gene"] == "T0") & (t["kind"] == "oe")].iloc[0]
     assert oe["z"] > 1.5 and oe["z"] >= t["z"].nlargest(3).min()                  # the overexpression is among the three strongest mimics (4 cell lines, 40 noise genes)
     assert set(res.by_cell["cell"]) == set(CELLS) and res.effects().meta["what"].startswith("genes")
+    pg = pr.reversal_genes(lib, net, mod, kinds=["xpr", "oe"], n_random=0, p="permutation", n_perm=300, seed=1)
+    top = pg.table.sort_values("p_inversion").iloc[0]
+    assert top["gene"] == "T0" and top["kind"] == "xpr" and top["p_inversion"] < 0.02 and {"q_inversion", "q_mimic"} <= set(pg.table.columns)
     only = pr.reversal_genes(lib, net, mod, kinds=["xpr"], cells=["c1", "c2"], n_random=0)
     assert set(only.table["kind"]) == {"xpr"} and only.table["n_cells"].max() == 2
     with pytest.raises(ValueError, match="No signatures"):

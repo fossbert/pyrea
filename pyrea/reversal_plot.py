@@ -160,9 +160,9 @@ def plot_reversal_stack(signatures: pd.DataFrame, module: Module, ax=None, stats
 
 
 def plot_reversal_summary(result, n: int = 15, ax=None, direction: str = "inversion", label_col: Optional[str] = None, annotate: Optional[str] = "moa",
-                          alpha: float = 0.05, cell_colors: Optional[dict] = None):
+                          alpha: float = 0.05, cell_colors: Optional[dict] = None, star: str = "p"):
     """The ``n`` strongest compounds (or genes) of a :class:`~pyrea.ReversalResult`, most inverting at the top (``direction="mimic"``: most mimicking): the bar is the integrated ``z`` (negative = inversion),
-    the dots the ``z`` of the cell lines, a star marks ``p < alpha``; ``annotate``: a text column of the table (``"moa"``) written at the right."""
+    the dots the ``z`` of the cell lines, a star marks ``p < alpha`` (``star="q"``: ``q < alpha``). The one-sided columns of the permutation test (``p_inversion`` / ``q_inversion``, ``direction="mimic"``: ``p_mimic`` / ``q_mimic``) are used when the table has them, otherwise the two-sided ``p`` / ``q``; ``annotate``: a text column of the table (``"moa"``) written at the right."""
     t = result.top(n, direction)
     lab = label_col or ("compound" if "compound" in t.columns else "gene")
     labels = [f"{r[lab]}" + (f" ({r['dose']:g} uM)" if "dose" in t.columns and pd.notna(r.get("dose")) else "") + (f" [{r['kind']}]" if "kind" in t.columns else "") for _, r in t.iterrows()]
@@ -183,7 +183,11 @@ def plot_reversal_summary(result, n: int = 15, ax=None, direction: str = "invers
             sub = sub[sub["kind"] == r["kind"]]
         for _, c in sub.iterrows():
             ax.plot(c["z"], i, "o", ms=3.2, color=colors[c["cell"]], mec="white", mew=0.3, zorder=3)
-    ax.set_yticks(y, [lab + (" *" if p < alpha else "") for lab, p in zip(labels, t["p"])], fontsize=7)
+    if star not in ("p", "q"):
+        raise ValueError("star must be 'p' or 'q'")
+    scol = f"{star}_{'inversion' if direction == 'inversion' else 'mimic'}"
+    scol = scol if scol in t.columns else star
+    ax.set_yticks(y, [lab + (" *" if p < alpha else "") for lab, p in zip(labels, t[scol])], fontsize=7)
     ax.invert_yaxis()
     ax.axvline(0, color="0.3", lw=0.6)
     ax.set_xlabel("integrated z  (negative: the module is inverted)", fontsize=7)

@@ -61,6 +61,14 @@ def test_plot_reversal_summary_and_fidelity():
     assert labels[0].startswith("a") and labels[0].endswith("*") and len(labels) == 4 and len(ax.patches) == 4
     mim = pr.plot_reversal_summary(res, n=2, direction="mimic")
     assert mim.get_yticklabels()[0].get_text().startswith("f")
+    t2 = t.assign(p_inversion=[0.2, 0.001, 0.2, 0.2, 0.2, 0.2], q_inversion=[0.2, 0.2, 0.01, 0.2, 0.2, 0.2], p_mimic=0.5, q_mimic=0.5)      # one-sided columns are used when present
+    r2 = pr.ReversalResult(t2, bc, pd.DataFrame(), pr.Module(["A"], ["B"]), {"what": "compounds"})
+    lp = [x.get_text() for x in pr.plot_reversal_summary(r2, n=3).get_yticklabels()]
+    lq = [x.get_text() for x in pr.plot_reversal_summary(r2, n=3, star="q").get_yticklabels()]
+    assert [x.endswith("*") for x in lp] == [False, True, False] and [x.endswith("*") for x in lq] == [False, False, True]
+    assert not any(x.get_text().endswith("*") for x in pr.plot_reversal_summary(r2, n=2, direction="mimic").get_yticklabels())
+    with pytest.raises(ValueError):
+        pr.plot_reversal_summary(r2, star="x")
     fid = pd.DataFrame({"nes": np.linspace(8, -4, 30), "p_same": np.r_[np.full(10, 0.001), np.full(20, 0.5)]}, index=[f"L{i}" for i in range(30)])
     ax = pr.plot_fidelity(fid, n=5, labels=pd.Series({f"L{i}": f"line {i}" for i in range(30)}), color_by=pd.Series("A", index=fid.index), mark=["L1"])
     assert [x.get_text() for x in ax.get_yticklabels()][0] == "line 0" and len(ax.patches) >= 5
