@@ -94,6 +94,7 @@ def test_plot_regulator_targets_places_targets_and_columns():
     assert list(ax._targets.index) == ["TF1", "TF2"]                             # sorted by NES: the most activated at the top
     assert ax._targets.loc["TF1", "n_pos"] == 40 and ax._targets.loc["TF1", "n_neg"] == 20
     assert ax._targets.loc["TF1", "nes"] == 6.0 and np.isnan(ax._targets.loc["TF1", "score"])       # the regulator's own gene is not in the signature
+    assert [x.get_text() for x in ax.get_xticklabels()] == ["1", "100", "200", "300", "400"]      # 400 genes: round step of 100
     f2, ax2 = plt.subplots(figsize=(3, 2))
     with pytest.warns(UserWarning, match="without a regulon"):
         out = pr.plot_regulator_targets(ges, pas, regulon, regulators=["TF2", "TF1", "TFX"], cells="rank", sort="given", ax=ax2)

@@ -269,8 +269,9 @@ def _regulon_table(regulon) -> pd.DataFrame:
 
 
 @small
-def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: Optional[Sequence[str]] = None, n: int = 7, cells: str = "rank", sort: str = "nes",
-                           ax=None, up_color: str = UP_COLOR, down_color: str = DOWN_COLOR, labels: Sequence[str] = ("ACT", "EXPR"), nes_lim: float = 8.0):
+def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: Optional[Sequence[str]] = None, n: int = 7, cells: str = "value", sort: str = "nes",
+                           ax=None, up_color: str = UP_COLOR, down_color: str = DOWN_COLOR, labels: Sequence[str] = ("ACT", "EXPR"), nes_lim: float = 8.0,
+                           bar_height: float = 0.3, bar_gap: float = 0.1, tick_step: Optional[int] = None):
     """Where do the targets of selected regulators lie in a gene expression signature, and what is the regulator's activity? (After Alvarez et al., Nat Genet 2018, Fig. 2; MARINa-style display.)
 
     The **gene expression signature** (``ges``: gene -> score, e.g. a DESeq2 Wald statistic or a z-score) runs along the x axis as a flat colour strip (top), from the most down-regulated
@@ -293,8 +294,8 @@ def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: 
     n : int
         Number of regulators if ``regulators`` is not given.
     cells : {"value", "rank"}
-        ``"rank"`` (default): the columns show the rank (1 = most activated / up-regulated, the number of regulators / genes at the end), coloured by the percentile in discrete
-        steps; ``"value"``: the NES and the signature score, coloured on a diverging scale.
+        ``"value"`` (default): the columns show the NES and the signature score, coloured on a diverging scale; ``"rank"``: the rank (1 = most activated /
+        up-regulated, the number of regulators / genes at the end), coloured by the percentile in discrete steps.
     sort : {"nes", "given"}
         ``"nes"`` (default): the most activated regulator at the top; ``"given"``: the order of ``regulators``.
     ax : Axes, optional
@@ -305,6 +306,11 @@ def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: 
         Column titles.
     nes_lim : float
         NES at which the colour of the ``"value"`` column saturates (the score column saturates at its 98th percentile).
+    bar_height, bar_gap : float
+        Length of the target bars and the gap between the positive (upper) and the negative (lower) bars, in units of the row height (the frame has 0.86): shorter bars and a larger
+        gap separate the two kinds of targets more clearly.
+    tick_step : int, optional
+        Spacing of the ticks on the x axis (rank in the signature, counted from the most down-regulated gene); default 10 000 for signatures of more than 20 000 genes, 5 000 from 10 000 genes, otherwise a round step.
 
     Returns the Axes; ``ax._targets`` holds the rows (regulator, number of positive / negative targets in the signature, NES, score) for checks.
     """
@@ -333,13 +339,18 @@ def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: 
     nr, n_g = len(rows), len(ges)
     pos = pd.Series(np.arange(n_g), index=ges.index)
     if ax is None:
-        h = float(np.clip(0.55 + nr * 0.17, 40 / 25.4, MAX_H))
+        h = float(np.clip(0.75 + nr * 0.17, 40 / 25.4, MAX_H))
         fig = plt.figure(figsize=(PANEL_W, h))
-        ax = fig.add_axes([0.2, 0.08 / h, 0.5, (h - 0.08 - 0.42) / h])
+        ax = fig.add_axes([0.2, 0.3 / h, 0.5, (h - 0.3 - 0.42) / h])
     fig = ax.figure
     ax.set_xlim(-0.5, n_g - 0.5)
     ax.set_ylim(nr, 0)
-    ax.set_xticks([])
+    step = tick_step or (10000 if n_g > 20000 else 5000 if n_g >= 10000 else int(max(1, 10 ** np.floor(np.log10(max(n_g / 4, 1))))))
+    ticks = [1] + list(range(step, n_g + 1, step))
+    ax.set_xticks([k - 1 for k in ticks])
+    ax.set_xticklabels([("1" if k == 1 else (f"{k // 1000}K" if k % 1000 == 0 else str(k))) for k in ticks], fontsize=FONT["tick"])
+    ax.tick_params(axis="x", length=2, pad=1, width=0.5)
+    ax.spines["bottom"].set_visible(False)
     ax.set_yticks(np.arange(nr) + 0.5)
     ax.set_yticklabels(rows, style="italic", fontsize=FONT["tick"])
     ax.tick_params(axis="y", length=0, pad=2)
@@ -351,14 +362,15 @@ def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: 
         r = r[r["target"].isin(pos.index)]
         pp = pos[r.loc[r["mor"] >= 0, "target"]].to_numpy()
         pn = pos[r.loc[r["mor"] < 0, "target"]].to_numpy()
-        ax.vlines(pp, i + 0.12, i + 0.49, color=up_color, lw=0.45)
-        ax.vlines(pn, i + 0.51, i + 0.88, color=down_color, lw=0.45)
+        mid = i + 0.5
+        ax.vlines(pp, mid - bar_gap / 2 - bar_height, mid - bar_gap / 2, color=up_color, lw=0.45)
+        ax.vlines(pn, mid + bar_gap / 2, mid + bar_gap / 2 + bar_height, color=down_color, lw=0.45)
         ax.add_patch(Rectangle((-0.5, i + 0.07), n_g, 0.86, fill=False, ec="k", lw=0.5, clip_on=False, zorder=3))
         info.append({"regulator": g, "n_pos": len(pp), "n_neg": len(pn), "nes": pas.get(g, np.nan), "score": ges.get(g, np.nan)})
-    strip = ax.inset_axes([0, 1.01, 1, 0.07], sharex=ax)
+    strip = ax.inset_axes([0, 1.01, 1, 0.07])
     lim = float(np.nanpercentile(np.abs(ges.to_numpy()), 98)) or 1.0
     strip.imshow(ges.to_numpy()[None, :], aspect="auto", cmap="RdBu_r", vmin=-lim, vmax=lim, extent=(-0.5, n_g - 0.5, 0, 1))
-    strip.set_xticks([]); strip.set_yticks([])
+    strip.set_xlim(-0.5, n_g - 0.5); strip.set_xticks([]); strip.set_yticks([])
     for sp in strip.spines.values():
         sp.set_linewidth(0.5)
     ax.annotate("most down", (0, 1.09), xycoords="axes fraction", fontsize=FONT["note"], ha="left", va="bottom", color="0.25")
