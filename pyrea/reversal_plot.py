@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Optional, Sequence
 
 import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
 import numpy as np
 import pandas as pd
 
@@ -268,12 +269,12 @@ def _regulon_table(regulon) -> pd.DataFrame:
 
 
 @small
-def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: Optional[Sequence[str]] = None, n: int = 7, cells: str = "value", sort: str = "nes",
+def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: Optional[Sequence[str]] = None, n: int = 7, cells: str = "rank", sort: str = "nes",
                            ax=None, up_color: str = UP_COLOR, down_color: str = DOWN_COLOR, labels: Sequence[str] = ("ACT", "EXPR"), nes_lim: float = 8.0):
     """Where do the targets of selected regulators lie in a gene expression signature, and what is the regulator's activity? (After Alvarez et al., Nat Genet 2018, Fig. 2; MARINa-style display.)
 
-    The **gene expression signature** (``ges``: gene -> score, e.g. a DESeq2 Wald statistic or a z-score) runs along the x axis as a colour strip (top), from the most down-regulated
-    (left) to the most up-regulated gene (right), like the other reversal figures. One row per regulator: the targets of the regulon are drawn at their position in the signature,
+    The **gene expression signature** (``ges``: gene -> score, e.g. a DESeq2 Wald statistic or a z-score) runs along the x axis as a flat colour strip (top), from the most down-regulated
+    (left) to the most up-regulated gene (right), like the other reversal figures. One framed row per regulator: the targets of the regulon are drawn at their position in the signature,
     the **positively regulated** ones (``mor`` >= 0) in red in the upper half of the row, the **negatively regulated** ones (``mor`` < 0) in blue in the lower half. A regulator that is activated in
     the signature has its red bars to the right and its blue bars to the left; an inactivated one shows the opposite. Two columns on the right give the **protein activity signature**
     (``pas``: regulator -> NES, e.g. from :func:`area_nes`; column ``ACT``) and the **expression of the regulator's own gene** in the signature (column ``EXPR``), so that a regulator whose
@@ -292,8 +293,8 @@ def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: 
     n : int
         Number of regulators if ``regulators`` is not given.
     cells : {"value", "rank"}
-        ``"value"``: the columns show the NES and the signature score, coloured on a diverging scale (default); ``"rank"``: the rank (1 = most activated / up-regulated, the number of
-        regulators / genes at the end), coloured by the percentile in discrete steps.
+        ``"rank"`` (default): the columns show the rank (1 = most activated / up-regulated, the number of regulators / genes at the end), coloured by the percentile in discrete
+        steps; ``"value"``: the NES and the signature score, coloured on a diverging scale.
     sort : {"nes", "given"}
         ``"nes"`` (default): the most activated regulator at the top; ``"given"``: the order of ``regulators``.
     ax : Axes, optional
@@ -350,15 +351,16 @@ def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: 
         r = r[r["target"].isin(pos.index)]
         pp = pos[r.loc[r["mor"] >= 0, "target"]].to_numpy()
         pn = pos[r.loc[r["mor"] < 0, "target"]].to_numpy()
-        ax.vlines(pp, i + 0.05, i + 0.48, color=up_color, lw=0.45)
-        ax.vlines(pn, i + 0.52, i + 0.95, color=down_color, lw=0.45)
-        if i:
-            ax.axhline(i, color="0.85", lw=0.3)
+        ax.vlines(pp, i + 0.12, i + 0.49, color=up_color, lw=0.45)
+        ax.vlines(pn, i + 0.51, i + 0.88, color=down_color, lw=0.45)
+        ax.add_patch(Rectangle((-0.5, i + 0.07), n_g, 0.86, fill=False, ec="k", lw=0.5, clip_on=False, zorder=3))
         info.append({"regulator": g, "n_pos": len(pp), "n_neg": len(pn), "nes": pas.get(g, np.nan), "score": ges.get(g, np.nan)})
     strip = ax.inset_axes([0, 1.01, 1, 0.07], sharex=ax)
     lim = float(np.nanpercentile(np.abs(ges.to_numpy()), 98)) or 1.0
     strip.imshow(ges.to_numpy()[None, :], aspect="auto", cmap="RdBu_r", vmin=-lim, vmax=lim, extent=(-0.5, n_g - 0.5, 0, 1))
-    strip.axis("off")
+    strip.set_xticks([]); strip.set_yticks([])
+    for sp in strip.spines.values():
+        sp.set_linewidth(0.5)
     ax.annotate("most down", (0, 1.09), xycoords="axes fraction", fontsize=FONT["note"], ha="left", va="bottom", color="0.25")
     ax.annotate("most up", (1, 1.09), xycoords="axes fraction", fontsize=FONT["note"], ha="right", va="bottom", color="0.25")
     tab = pd.DataFrame(info).set_index("regulator")
@@ -374,23 +376,24 @@ def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: 
     norm = BoundaryNorm([0, .005, .02, .1, .4, .6, .9, .98, .995, 1.0], 9)
     for c, (v, scale, fmt) in enumerate(cols):
         a = ax.inset_axes([1.04 + c * 0.2, 0, 0.18, 1])
+        a.set_xlim(0, 1)
+        a.set_ylim(nr, 0)
+        a.axis("off")
         vals = v.reindex(rows).to_numpy(dtype=float)
-        if cells == "value":
-            a.imshow(vals[:, None], aspect="auto", cmap="RdBu_r", vmin=-scale, vmax=scale)
-        else:
-            a.imshow((1 - (vals - 0.5) / scale)[:, None], aspect="auto", cmap=steps, norm=norm)
-        a.set_xticks([])
-        a.set_yticks([])
-        for sp in a.spines.values():
-            sp.set_visible(False)
         for i, x in enumerate(vals):
             if np.isnan(x):
-                a.text(0, i, "n/a", ha="center", va="center", fontsize=FONT["note"], color="0.4")
+                a.add_patch(Rectangle((0.03, i + 0.07), 0.94, 0.86, fc="0.92", ec="k", lw=0.5, clip_on=False))
+                a.text(0.5, i + 0.5, "n/a", ha="center", va="center", fontsize=FONT["note"], color="0.4")
+                continue
+            if cells == "value":
+                col = plt.cm.RdBu_r(0.5 + 0.5 * np.clip(x / scale, -1, 1))
             else:
-                dark = cells == "value" and abs(x) > 0.55 * scale
-                a.text(0, i, fmt.format(x), ha="center", va="center", fontsize=FONT["note"], color="w" if dark else "k")
-        for k in range(1, nr):
-            a.axhline(k - 0.5, color="w", lw=0.8)
-        a.set_title(labels[c], fontsize=FONT["note"], pad=2)
+                col = steps(norm(1 - (x - 0.5) / scale))
+            a.add_patch(Rectangle((0.03, i + 0.07), 0.94, 0.86, fc=col, ec="k", lw=0.5, clip_on=False))
+            frac = (x - 0.5) / scale
+            dark = abs(x) > 0.55 * scale if cells == "value" else (frac < 0.1 or frac > 0.9)
+            txt = fmt.format(x)
+            a.text(0.5, i + 0.5, txt, ha="center", va="center", fontsize=FONT["note"] * (0.8 if len(txt) >= 5 else 1.0), color="w" if dark else "k", fontweight="bold")
+        a.text(0.2, -0.12, labels[c], rotation=45, ha="left", va="bottom", rotation_mode="anchor", fontsize=FONT["note"], clip_on=False)
     ax._targets = tab
     return ax

@@ -24,16 +24,16 @@ All plot functions draw into a given `ax` (the size is then yours) and use the s
 ## Targets of selected regulators in a signature (`plot_regulator_targets`)
 
 Where do the targets of a regulator lie in a gene expression signature (GES), and what is the regulator's activity (PAS)? One row per regulator: the targets at their position in the GES
-(colour strip on top, most down to most up), **positive targets** (`mor >= 0`) in red in the upper half of the row, **negative targets** in blue in the lower half; two columns on the right give the
-NES of the regulator (`ACT`) and the score of its own gene in the GES (`EXPR`), so that a regulator whose activity moves while its transcript does not stands out. 70 mm wide, text 5.5-7 pt.
+(flat colour strip on top, most down to most up), each row in its own frame, **positive targets** (`mor >= 0`) in red in the upper half, **negative targets** in blue in the lower half; two columns of boxed cells on the right give the
+rank of the regulator's activity (`ACT`; 1 = most activated) and of its own gene in the GES (`EXPR`), so that a regulator whose activity moves while its transcript does not stands out. 70 mm wide, text 5.5-7 pt.
 
 ```python
 nes = pr.area_nes(ges.to_frame("sig"), regulon, minsize=25)["sig"]                 # PAS: regulator -> NES
 ax = pr.plot_regulator_targets(ges, nes, regulon, ["ZCCHC24", "ZEB1", "TSHZ3", "FOXM1", "E2F2"])      # ges: gene -> score (e.g. the DESeq2 Wald statistic)
-pr.plot_regulator_targets(ges, nes, regulon, n=7, cells="rank")                   # the 7 largest |NES|; ranks (1 = most activated / up) instead of values
+pr.plot_regulator_targets(ges, nes, regulon, n=7, cells="value")                  # the 7 largest |NES|; NES and score instead of ranks
 ax._targets                                                                        # n positive / negative targets, NES and score of every row
 ```
 
-`regulators=None` takes the `n` regulators with the largest `|NES|`; `sort="nes"` (default) puts the most activated regulator at the top, `sort="given"` keeps the order. `cells="value"` colours the columns on a diverging scale
-(NES saturates at `nes_lim`, the score at its 98th percentile), `cells="rank"` shows the rank with discrete percentile colours. With `ax=` the bars are drawn into your Axes; the strip and the two columns are inset above and to the right of it
+`regulators=None` takes the `n` regulators with the largest `|NES|`; `sort="nes"` (default) puts the most activated regulator at the top, `sort="given"` keeps the order. `cells="rank"` (default) shows the rank with discrete percentile colours, `cells="value"` the NES and the score on a diverging scale
+(NES saturates at `nes_lim`, the score at its 98th percentile). With `ax=` the bars are drawn into your Axes; the strip and the two columns are inset above and to the right of it
 (leave about 45 % of the figure width free on the right).
