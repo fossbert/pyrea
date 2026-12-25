@@ -570,3 +570,28 @@ def test_signature_strength_from_level5(world):
     assert ss.loc[first, "ss"] == (np.abs(z) >= 2).sum() and ss["tas"].isna().all()       # no replicate correlation in the synthetic file: no TAS
     drug_up = lib.signature_strength(lib.signatures("cp", compound="drug1", times=[24]).index)
     assert (drug_up["ss"] >= 0).all() and pr.signature_strength(lib, list(drug_up.index)).equals(drug_up)
+
+
+def test_library_shrna_file_holds_constructs_and_consensus(world, tmp_path):
+    """One shRNA file, two kinds: single constructs (trt_sh, quality filter applies) and consensus signatures (trt_sh.cgs, qc_pass 0 throughout and exempt); seed signatures (trt_sh.css) are left out."""
+    _, _, _, _, _, (files, siginfo, geneinfo, cellinfo, comp) = world
+    rng = np.random.default_rng(5)
+    rows = [("sh1_c0:T0:1", "trt_sh", 1), ("sh2_c0:T0:2", "trt_sh", 0), ("cgs_c0:T0:3", "trt_sh.cgs", 0), ("cgs_c1:T1:4", "trt_sh.cgs", 0), ("css_c0:AAA:5", "trt_sh.css", 0)]
+    ids = [r[0] for r in rows]
+    f = tmp_path / "level5_sh.gctx"
+    z = rng.normal(size=(len(rows), N_GENES)).astype(np.float32)
+    with h5py.File(f, "w") as h:
+        h.create_dataset("/0/DATA/0/matrix", data=z)
+        h.create_dataset("/0/META/COL/id", data=np.array(ids, dtype="S58"))
+        h.create_dataset("/0/META/ROW/id", data=np.array([str(i + 1) for i in range(N_GENES)], dtype="S12"))
+    si = pd.concat([siginfo, pd.DataFrame({"sig_id": ids, "pert_iname": ["T0", "T0", "T0", "T1", "AAA"], "cell_iname": ["c0", "c0", "c0", "c1", "c0"],
+                                           "pert_type": [r[1] for r in rows], "pert_itime": "96 h", "qc_pass": [r[2] for r in rows]})])
+    si["qc_pass"] = si["qc_pass"].fillna(1)
+    lib = pr.LincsLibrary(si, geneinfo, sh=f, cellinfo=cellinfo)
+    assert set(lib.sig["kind"]) == {"sh", "shcgs"} and set(lib.sig["file"]) == {"sh"}
+    assert list(lib.signatures("sh").index) == ["sh1_c0:T0:1"]                        # the construct with qc_pass 0 is filtered, the seed signature is not in the library
+    assert set(lib.signatures("shcgs").index) == {"cgs_c0:T0:3", "cgs_c1:T1:4"}       # consensus signatures pass although their qc_pass is 0
+    np.testing.assert_array_equal(lib.read(["cgs_c1:T1:4", "sh1_c0:T0:1"]).to_numpy().T, z[[3, 0]])
+    lib_all = pr.LincsLibrary(si, geneinfo, sh=f, cellinfo=cellinfo, qc_pass=False)
+    assert len(lib_all.signatures("sh")) == 2 and len(lib_all.signatures("sh", qc_pass=True)) == 1 and len(lib_all.signatures("shcgs", qc_pass=True)) == 2
+    assert sum(len(b[0]) for b in lib_all.blocks(list(lib_all.sig.index))) == 4 and lib_all.activity is not None   # blocks() reads by file, not by kind

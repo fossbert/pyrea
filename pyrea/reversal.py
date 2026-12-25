@@ -385,7 +385,10 @@ def reversal_genes(lib: LincsLibrary, networks: LincsNetworks, module: Module, k
     """Which genetic perturbations invert (``xpr``: knockout) or mimic the module, and which genes mimic it when overexpressed (``oe``)? As :func:`reversal_compounds` for the
     perturbation of a gene: the module NES of every signature is standardised within cell line and kind, the signatures of a gene (constructs, replicates) in a cell line are
     integrated (Stouffer or median), the cell lines summarised (CMap statistic). The table has one row per gene and ``kind``; ``in_module`` flags the genes of the module itself. A **knockout that
-    inverts** the module and an **overexpression that mimics** it point at upstream drivers of the state."""
+    inverts** the module and an **overexpression that mimics** it point at upstream drivers of the state.
+
+    ``kinds``: ``"xpr"`` (CRISPR knockout), ``"oe"`` (overexpression), ``"sh"`` (shRNA constructs) and ``"shcgs"`` (shRNA consensus gene signatures; they have no QC code and are not
+    filtered). Do not give ``"sh"`` and ``"shcgs"`` together: the consensus is built from the constructs, a gene would be counted twice."""
     _check("pool", integrate, weight, null, n_random, order, p)
     parts, rows = [], []
     for kind in kinds:

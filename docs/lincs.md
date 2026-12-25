@@ -3,7 +3,7 @@
 # Regulator activity in LINCS perturbation signatures (`pyrea.lincs`)
 
 The level 5 signatures of the CLUE **beta** release (LINCS L1000; moderated z-scores of 12 328 genes per signature) contain overexpression (**OE**), CRISPR
-knockout (**XPR**) and compound (**CP**) perturbations. `pyrea.lincs` determines the activity of regulators in them and answers, for a candidate such as ZEB1
+knockout (**XPR**), shRNA knockdown (**SH**, with the consensus signatures **SHCGS**) and compound (**CP**) perturbations. `pyrea.lincs` determines the activity of regulators in them and answers, for a candidate such as ZEB1
 or ZCCHC24:
 
 1. Does the activity of the regulator fall when its own gene is knocked out and rise when it is overexpressed? (`tf_response`)
@@ -13,7 +13,7 @@ or ZCCHC24:
 
 ## Files and opening the library
 
-Needed from CLUE: the `level5_beta_trt_{oe,xpr,cp}_n..x12328.gctx` matrices and `siginfo_beta.txt`, `geneinfo_beta.txt`; optional `cellinfo_beta.txt` (lineage of
+Needed from CLUE: the `level5_beta_trt_{oe,xpr,sh,cp}_n..x12328.gctx` matrices and `siginfo_beta.txt`, `geneinfo_beta.txt`; optional `cellinfo_beta.txt` (lineage of
 the cell lines) and `compoundinfo_beta.txt` (mechanism of action, targets).
 
 ```python
@@ -21,11 +21,19 @@ from pathlib import Path
 d = Path("~/Downloads").expanduser()
 lib = pr.LincsLibrary(d / "siginfo_beta.txt", d / "geneinfo_beta.txt",
                       oe=d / "level5_beta_trt_oe_n34171x12328.gctx", xpr=d / "level5_beta_trt_xpr_n142901x12328.gctx",
+                      sh=d / "level5_beta_trt_sh_n238351x12328.gctx",                       # shRNA: constructs ("sh") and consensus gene signatures ("shcgs")
                       cp=d / "level5_beta_trt_cp_...gctx",                                    # when the download is complete
                       cellinfo=d / "cellinfo_beta.txt", compoundinfo=d / "compoundinfo_beta.txt")
 lib.signatures("xpr", gene="ZEB1", qc_pass=True)         # metadata of the signatures (cell line, time, dose, quality, lineage, ...)
 lib.read(ids)                                             # genes x signatures (float32), read from disk on demand
 ```
+
+**shRNA (`sh=`).** The shRNA matrix (10.95 GB, 238 351 columns) is one file that holds three kinds of signatures, which `LincsLibrary` separates by the `pert_type` of
+`siginfo` (`lib.sig["kind"]`; `lib.sig["file"]` is the file the column is read from): `trt_sh` = **`"sh"`** (single constructs, 177 263), `trt_sh.cgs` = **`"shcgs"`** (consensus gene signatures over
+the constructs of a gene, 36 720) and `trt_sh.css` (seed-sequence consensus signatures, 24 368; ignored, because they do not belong to one gene). Use `kinds=["sh"]` for the constructs (110 302 pass `qc_pass`) or
+`kinds=["shcgs"]` for the consensus (17 cell lines); do not pool them, a gene would be counted twice. `shcgs` has `qc_pass = 0` throughout (the consensus carries no quality code), so it is **exempt from the QC filter**
+(`signatures(qc_pass=True)` keeps all of it; `qc_report` shows it as 100 %). Knockdown and knockout both expect a **fall** of the regulator in `tf_response`. ZCCHC24 has no perturbation in any LINCS type;
+ZEB1 is covered (27 `sh` constructs in 9 lines, 20 `xpr` in 10).
 
 The matrices are read from disk in blocks with `h5py` (nothing is loaded as a whole; the XPR matrix has 6.5 GB). Only the needed columns of `siginfo` are read
 (the beta file has 1.2 million rows and 40 columns). The name of the perturbation is `pert_iname` or `cmap_name` (the gene symbol for OE and XPR); signatures in a
@@ -316,8 +324,8 @@ pr.module_fidelity(mod, act_dm)                                                 
   compound and cell line, `"each"` gives one row per compound and dose.
 - **Null:** the NES of a module of strongly coupled regulators varies between signatures much more than that of random regulator sets (EMT candidates: SD of the random-module z is 3.2 and 40 % of the signatures reach p < 0.05), so the default
   standardises the module NES against the other signatures of the same cell line and time (`z_rel`, `null="signatures"`, as in all other compound functions); `null="random_modules"` uses the random modules.
-- **`reversal_genes`**: the same for genetic perturbations (`kinds=["xpr", "oe"]`): per gene and kind, standardised within the cell line, integrated over constructs and replicates, summarised over the cell lines;
-  `in_module` flags the genes of the module. A knockout that inverts the module, or an overexpression that mimics it, points at an upstream driver (in the gastric lines only AGS has knockouts, none has overexpression).
+- **`reversal_genes`**: the same for genetic perturbations (`kinds=["xpr", "oe", "sh", "shcgs"]`): per gene and kind, standardised within the cell line, integrated over constructs and replicates, summarised over the cell lines;
+  `in_module` flags the genes of the module. A knockout that inverts the module, or an overexpression that mimics it, points at an upstream driver (in the gastric lines only AGS has knockouts, none has overexpression). Knockout (`xpr`) and knockdown (`sh`) agree little per gene: for the STAD module the Spearman correlation of the gene-level z over the 2 090 genes tested in both is 0.05 (same cell line and gene: 0.03), the shared hits are core-essential genes whose loss slows proliferation, so read a single gene from one technology with care.
 - **Figures** (`pyrea.reversal_plot`, one Axes per function, statistics added by `add_*`): `plot_reversal(profile, module, ax)` one profile with the module (barcode of the activated regulators in red and the inactivated ones in blue,
   running sums, a colour strip of the profile; `add_reversal_stats(ax, nes, p)` writes NES, p and the verdict into the panel); `plot_reversal_stack(profiles, module, ax)` many profiles under each other (Mundi 2023, Fig. 2B); `plot_reversal_summary(result, ax)`
   the strongest compounds or genes with the cell lines as dots; `plot_fidelity(fid, ax)` cell lines by module NES (bars with the subtype as colour and LINCS lines marked, or strips by group). The regulators of a profile run from the most **inactivated**

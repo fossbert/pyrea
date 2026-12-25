@@ -35,7 +35,9 @@ from .area_numpy import compact_regulons, metaviper, rank_transform, _nes_of
 __all__ = ["LincsLibrary", "LincsNetworks", "RankedEffects", "TfResponse", "tf_response", "perturbation_targets", "perturbed_by",
            "perturbation_specificity", "tf_in_compounds", "compound_set_enrichment", "effect_concordance", "EffectConcordance", "DEFAULT_LINEAGE_MAP", "scan_regulators", "compound_targets", "CompoundMatrices", "signature_strength"]
 
-_KINDS = {"trt_oe": "oe", "trt_xpr": "xpr", "trt_cp": "cp", "oe": "oe", "xpr": "xpr", "cp": "cp"}
+_KINDS = {"trt_oe": "oe", "trt_xpr": "xpr", "trt_cp": "cp", "trt_sh": "sh", "trt_sh.cgs": "shcgs", "oe": "oe", "xpr": "xpr", "cp": "cp", "sh": "sh", "shcgs": "shcgs"}
+_FILE_KINDS = {"sh": ("sh", "shcgs")}                       # one file can hold several kinds: the shRNA file has the single constructs (trt_sh) and the consensus gene signatures (trt_sh.cgs)
+_KNOCKDOWN = ("xpr", "sh", "shcgs")
 _REQUIRED = ("sig_id", "cell_iname")
 _SIG_COLUMNS = ("sig_id", "pert_type", "cell_iname", "cmap_name", "pert_iname", "pert_id", "pert_idose", "pert_itime", "pct_self_rank_q25", "tas",
                 "cc_q75", "qc_pass", "is_hiq", "nsample", "ss_ngene")
@@ -89,6 +91,10 @@ class LincsLibrary:
         ``geneinfo_beta.txt``: ``gene_id`` (the row ids of the matrices), ``gene_symbol``, optional ``feature_space``.
     oe, xpr, cp : path, optional
         The ``.gctx`` files (overexpression, CRISPR knockout, compound).
+    sh : path, optional
+        ``level5_beta_trt_sh_n238351x12328.gctx`` (shRNA knockdown): the single constructs (``trt_sh``, kind ``"sh"``) and the consensus gene signatures
+        (``trt_sh.cgs``, kind ``"shcgs"``: one signature per gene and cell line, several constructs combined). The consensus signatures have ``qc_pass`` 0
+        throughout (CLUE does not score them) and are exempt from the quality filter; the consensus signatures of seed sequences (``trt_sh.css``) are left out.
     cellinfo : path or DataFrame, optional
         ``cellinfo_beta.txt``: ``cell_iname``, ``cell_lineage``, ``primary_disease`` (for lineage selections and ``network_map``).
     compoundinfo : path or DataFrame, optional
@@ -110,7 +116,7 @@ class LincsLibrary:
     Attributes
     ----------
     sig : DataFrame
-        One row per signature (index ``sig_id``): ``kind`` (``"oe"``, ``"xpr"``, ``"cp"``), ``pert`` (gene or compound name), ``cell``,
+        One row per signature (index ``sig_id``): ``kind`` (``"oe"``, ``"xpr"``, ``"cp"``, ``"sh"``, ``"shcgs"``), ``file`` (the file key), ``pert`` (gene or compound name), ``cell``,
         ``lineage``, ``disease``, ``dose``, ``time`` (numbers, if the columns exist), ``pert_id`` and all columns of ``siginfo``.
     genes : pd.Index
         Gene symbols of the rows of the matrices (duplicated symbols are dropped, the first is kept).
@@ -121,10 +127,10 @@ class LincsLibrary:
     """
 
     def __init__(self, siginfo, geneinfo, oe=None, xpr=None, cp=None, cellinfo=None, compoundinfo=None, lineage_map=None, qc_pass: bool = True,
-                 qc_min: int = 1):
-        self.files = {k: Path(v) for k, v in (("oe", oe), ("xpr", xpr), ("cp", cp)) if v is not None}
+                 qc_min: int = 1, sh=None):
+        self.files = {k: Path(v) for k, v in (("oe", oe), ("xpr", xpr), ("cp", cp), ("sh", sh)) if v is not None}
         if not self.files:
-            raise ValueError("Give at least one of oe, xpr, cp (a .gctx file)")
+            raise ValueError("Give at least one of oe, xpr, cp, sh (a .gctx file)")
         si = _read_table(siginfo, _SIG_COLUMNS)
         miss = [c for c in _REQUIRED if c not in si.columns]
         if "pert_iname" not in si.columns and "cmap_name" not in si.columns:
@@ -159,10 +165,14 @@ class LincsLibrary:
             known = ids.isin(si.index)
             part = si.reindex(ids[known]).copy()
             if "pert_type" in part:                                   # drop e.g. control signatures stored in the file
-                fits = part["pert_type"].astype(str).map(_KINDS).eq(kind).to_numpy()
+                mapped = part["pert_type"].astype(str).map(_KINDS)
+                fits = mapped.isin(_FILE_KINDS.get(kind, (kind,))).to_numpy()
                 known[np.flatnonzero(known)[~fits]] = False
-                part = part[fits]
-            part["kind"] = kind
+                part, mapped = part[fits], mapped[fits]
+                part["kind"] = mapped
+            else:
+                part["kind"] = kind
+            part["file"] = kind
             part["file_row"] = np.flatnonzero(known)
             parts.append(part)
             self._cols[kind] = len(ids)
@@ -174,7 +184,7 @@ class LincsLibrary:
         self.qc_report = self.qc_by_cell = None
         self._qc_min = int(qc_min)
         if "qc_pass" in sig.columns:
-            ok = sig["qc_pass"] >= self._qc_min
+            ok = (sig["qc_pass"] >= self._qc_min) | sig["kind"].eq("shcgs")                  # consensus signatures are not scored by CLUE (qc_pass 0 throughout)
             tot = sig.groupby("kind").size()
             self.qc_report = pd.DataFrame({"n_total": tot, "n_passed": ok.groupby(sig["kind"]).sum().astype(int)})
             self.qc_report["n_excluded"] = self.qc_report["n_total"] - self.qc_report["n_passed"]
@@ -234,7 +244,7 @@ class LincsLibrary:
         filter (``qc_pass=True``, the default) only holds passed signatures, so this argument matters only for ``LincsLibrary(..., qc_pass=False)``."""
         s = self.sig
         if qc_pass and "qc_pass" in s.columns:
-            s = s[s["qc_pass"] >= self._qc_min]
+            s = s[(s["qc_pass"] >= self._qc_min) | s["kind"].eq("shcgs")]
         if kind is not None:
             s = s[s["kind"] == _KINDS.get(kind, kind)]
         if gene is not None:
@@ -284,7 +294,7 @@ class LincsLibrary:
             raise ValueError(f"Unknown signature id(s): {missing[:3]}")
         meta = self.sig.loc[ids]
         out = np.empty((len(ids), len(self.genes)), dtype=np.float32)
-        for kind, g in meta.groupby("kind"):
+        for kind, g in meta.groupby("file"):
             pos = meta.index.get_indexer(g.index)
             out[pos] = self._read_rows(kind, g["file_row"].to_numpy())
         return pd.DataFrame(out.T, index=self.genes, columns=ids)
@@ -334,9 +344,9 @@ class LincsLibrary:
         return out.loc[ids]
 
     def blocks(self, sig_ids: Sequence[str], size: int = 2000):
-        """Yield ``(ids, matrix)`` blocks (genes x signatures) of at most ``size`` signatures; the ids are read in file order within a kind."""
+        """Yield ``(ids, matrix)`` blocks (genes x signatures) of at most ``size`` signatures; the ids are read in file order within a file."""
         meta = self.sig.loc[list(sig_ids)]
-        for kind, g in meta.groupby("kind", sort=False):
+        for kind, g in meta.groupby("file", sort=False):
             g = g.sort_values("file_row")
             for a in range(0, len(g), size):
                 part = g.iloc[a:a + size]
@@ -774,7 +784,7 @@ def tf_response(lib: LincsLibrary, tf: str, networks: LincsNetworks, kinds: Sequ
         if own.empty:
             missing.append(kind)
             continue
-        expected = -1.0 if kind == "xpr" else 1.0
+        expected = -1.0 if kind in _KNOCKDOWN else 1.0
         act = lib.activity(list(own.index), networks, regulators=[tf], use=use, network_map=network_map, mvws=mvws).loc[tf]
         z = lib.read(list(own.index)).loc[tf] if tf in lib.genes else pd.Series(np.nan, index=own.index)
         bg_ids = _sample_background(lib, kind, own["cell"], tf, background, seed, qc_pass=qc_pass)
@@ -862,7 +872,7 @@ def _scan_file(lib: LincsLibrary, tf: str, sig_ids: Sequence[str], networks: Lin
         return None
     key = hashlib.sha1(repr((tf, hashlib.sha1("|".join(sig_ids).encode()).hexdigest(), sorted(networks.names if use is None else use),
                              networks.minsize, mvws, None if network_map is None else sorted((k, tuple(v)) for k, v in network_map.items()),
-                             sorted((str(k), str(lib.files[k].stat().st_mtime_ns)) for k in set(lib.sig.loc[sig_ids, "kind"])))).encode()).hexdigest()[:20]
+                             sorted((str(k), str(lib.files[k].stat().st_mtime_ns)) for k in set(lib.sig.loc[sig_ids, "file"])))).encode()).hexdigest()[:20]
     return Path(cache_dir) / f"scan-{tf}-{key}.pkl"
 
 
