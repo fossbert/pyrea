@@ -29,7 +29,7 @@ from .lincs import (LincsLibrary, LincsNetworks, RankedEffects, TfResponse, tf_r
 from .estimate import read_estimate, import_estimate, ESTIMATE_COHORTS
 from .prism import PrismData, read_prism_primary, read_prism_secondary
 from .reversal import Module, make_module, module_reversal, reversal_compounds, reversal_genes, ReversalResult, module_fidelity
-from .reversal_plot import plot_reversal, add_reversal_stats, plot_reversal_stack, plot_reversal_summary, plot_fidelity
+from .reversal_plot import plot_reversal, add_reversal_stats, plot_reversal_stack, plot_reversal_summary, plot_fidelity, plot_regulator_targets
 from .figstyle import panel_size, overview_size, small_style
 from .depmap import DepMap, match_lincs_models, cell_line_activity
 from .feature_association import activity_associations

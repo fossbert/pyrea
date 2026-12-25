@@ -13,10 +13,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from .figstyle import FONT, small, panel_size
+from .figstyle import FONT, small, panel_size, PANEL_W, MAX_H
 from .reversal import Module, module_reversal
 
-__all__ = ["plot_reversal", "add_reversal_stats", "plot_reversal_stack", "plot_reversal_summary", "plot_fidelity"]
+__all__ = ["plot_reversal", "add_reversal_stats", "plot_reversal_stack", "plot_reversal_summary", "plot_fidelity", "plot_regulator_targets"]
 
 UP_COLOR = "#AC3220"        # activated regulators (red)
 DOWN_COLOR = "#2F6690"      # inactivated regulators (blue)
@@ -254,4 +254,143 @@ def plot_fidelity(fid: pd.DataFrame, n: int = 25, ax=None, labels: Optional[pd.S
     ax.tick_params(axis="x", labelsize=FONT["tick"])
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
+    return ax
+
+
+def _regulon_table(regulon) -> pd.DataFrame:
+    """The long regulon (``source``, ``target``, ``mor``) of a DataFrame (as read by :func:`pyrea.read_regulon_rds`)."""
+    if not isinstance(regulon, pd.DataFrame) or not {"source", "target"} <= set(regulon.columns):
+        raise ValueError("regulon: give a long-format DataFrame with the columns source, target and (optional) mor")
+    r = regulon.copy()
+    if "mor" not in r.columns:
+        r["mor"] = 1.0
+    return r
+
+
+@small
+def plot_regulator_targets(ges: pd.Series, pas: pd.Series, regulon, regulators: Optional[Sequence[str]] = None, n: int = 7, cells: str = "value", sort: str = "nes",
+                           ax=None, up_color: str = UP_COLOR, down_color: str = DOWN_COLOR, labels: Sequence[str] = ("ACT", "EXPR"), nes_lim: float = 8.0):
+    """Where do the targets of selected regulators lie in a gene expression signature, and what is the regulator's activity? (After Alvarez et al., Nat Genet 2018, Fig. 2; MARINa-style display.)
+
+    The **gene expression signature** (``ges``: gene -> score, e.g. a DESeq2 Wald statistic or a z-score) runs along the x axis as a colour strip (top), from the most down-regulated
+    (left) to the most up-regulated gene (right), like the other reversal figures. One row per regulator: the targets of the regulon are drawn at their position in the signature,
+    the **positively regulated** ones (``mor`` >= 0) in red in the upper half of the row, the **negatively regulated** ones (``mor`` < 0) in blue in the lower half. A regulator that is activated in
+    the signature has its red bars to the right and its blue bars to the left; an inactivated one shows the opposite. Two columns on the right give the **protein activity signature**
+    (``pas``: regulator -> NES, e.g. from :func:`area_nes`; column ``ACT``) and the **expression of the regulator's own gene** in the signature (column ``EXPR``), so that a regulator whose
+    activity changes while its own transcript does not (or does the opposite) stands out.
+
+    Parameters
+    ----------
+    ges : Series
+        Gene expression signature (gene -> score).
+    pas : Series
+        Protein activity signature (regulator -> NES).
+    regulon : DataFrame
+        Long regulon with ``source``, ``target`` and ``mor`` (``mor`` missing: all targets are drawn as positively regulated).
+    regulators : sequence of str, optional
+        Rows to draw, in this order (``sort="given"``); ``None``: the ``n`` regulators with the largest ``|NES|`` that have a regulon.
+    n : int
+        Number of regulators if ``regulators`` is not given.
+    cells : {"value", "rank"}
+        ``"value"``: the columns show the NES and the signature score, coloured on a diverging scale (default); ``"rank"``: the rank (1 = most activated / up-regulated, the number of
+        regulators / genes at the end), coloured by the percentile in discrete steps.
+    sort : {"nes", "given"}
+        ``"nes"`` (default): the most activated regulator at the top; ``"given"``: the order of ``regulators``.
+    ax : Axes, optional
+        Axes of the target bars (the colour strip and the columns are inset around it; leave ``~0.45`` of the figure width on the right for the columns). Created with its own margins if missing.
+    up_color, down_color : str
+        Colour of the positive and of the negative targets.
+    labels : (str, str)
+        Column titles.
+    nes_lim : float
+        NES at which the colour of the ``"value"`` column saturates (the score column saturates at its 98th percentile).
+
+    Returns the Axes; ``ax._targets`` holds the rows (regulator, number of positive / negative targets in the signature, NES, score) for checks.
+    """
+    if cells not in ("value", "rank"):
+        raise ValueError("cells must be 'value' or 'rank'")
+    if sort not in ("nes", "given"):
+        raise ValueError("sort must be 'nes' or 'given'")
+    reg = _regulon_table(regulon)
+    ges = ges.dropna().astype(float).sort_values()
+    pas = pas.dropna().astype(float)
+    if len(ges) == 0 or len(pas) == 0:
+        raise ValueError("ges and pas must not be empty")
+    avail = pas.index.intersection(reg["source"].unique())
+    if regulators is None:
+        rows = list(pas.reindex(avail).abs().sort_values(ascending=False).index[:n])
+    else:
+        rows = [g for g in regulators if g in set(reg["source"])]
+        miss = [g for g in regulators if g not in set(rows)]
+        if miss:
+            import warnings
+            warnings.warn(f"{len(miss)} regulator(s) without a regulon left out: {miss[:5]}")
+    if not rows:
+        raise ValueError("No regulator with a regulon to draw")
+    if sort == "nes":
+        rows = list(pas.reindex(rows).sort_values(ascending=False, na_position="last").index)
+    nr, n_g = len(rows), len(ges)
+    pos = pd.Series(np.arange(n_g), index=ges.index)
+    if ax is None:
+        h = float(np.clip(0.55 + nr * 0.17, 40 / 25.4, MAX_H))
+        fig = plt.figure(figsize=(PANEL_W, h))
+        ax = fig.add_axes([0.2, 0.08 / h, 0.5, (h - 0.08 - 0.42) / h])
+    fig = ax.figure
+    ax.set_xlim(-0.5, n_g - 0.5)
+    ax.set_ylim(nr, 0)
+    ax.set_xticks([])
+    ax.set_yticks(np.arange(nr) + 0.5)
+    ax.set_yticklabels(rows, style="italic", fontsize=FONT["tick"])
+    ax.tick_params(axis="y", length=0, pad=2)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    info = []
+    for i, g in enumerate(rows):
+        r = reg[reg["source"] == g]
+        r = r[r["target"].isin(pos.index)]
+        pp = pos[r.loc[r["mor"] >= 0, "target"]].to_numpy()
+        pn = pos[r.loc[r["mor"] < 0, "target"]].to_numpy()
+        ax.vlines(pp, i + 0.05, i + 0.48, color=up_color, lw=0.45)
+        ax.vlines(pn, i + 0.52, i + 0.95, color=down_color, lw=0.45)
+        if i:
+            ax.axhline(i, color="0.85", lw=0.3)
+        info.append({"regulator": g, "n_pos": len(pp), "n_neg": len(pn), "nes": pas.get(g, np.nan), "score": ges.get(g, np.nan)})
+    strip = ax.inset_axes([0, 1.01, 1, 0.07], sharex=ax)
+    lim = float(np.nanpercentile(np.abs(ges.to_numpy()), 98)) or 1.0
+    strip.imshow(ges.to_numpy()[None, :], aspect="auto", cmap="RdBu_r", vmin=-lim, vmax=lim, extent=(-0.5, n_g - 0.5, 0, 1))
+    strip.axis("off")
+    ax.annotate("most down", (0, 1.09), xycoords="axes fraction", fontsize=FONT["note"], ha="left", va="bottom", color="0.25")
+    ax.annotate("most up", (1, 1.09), xycoords="axes fraction", fontsize=FONT["note"], ha="right", va="bottom", color="0.25")
+    tab = pd.DataFrame(info).set_index("regulator")
+    if cells == "value":
+        cols = [(tab["nes"], nes_lim, "{:.1f}"), (tab["score"], lim, "{:.1f}")]
+    else:
+        n_a, n_e = len(pas), n_g
+        ra = pas.rank(ascending=False).reindex(rows)
+        re_ = ges.rank(ascending=False).reindex(rows)
+        cols = [(ra, n_a, "{:.0f}"), (re_, n_e, "{:.0f}")]
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+    steps = ListedColormap(plt.cm.RdBu_r(np.linspace(0.02, 0.98, 9)))
+    norm = BoundaryNorm([0, .005, .02, .1, .4, .6, .9, .98, .995, 1.0], 9)
+    for c, (v, scale, fmt) in enumerate(cols):
+        a = ax.inset_axes([1.04 + c * 0.2, 0, 0.18, 1])
+        vals = v.reindex(rows).to_numpy(dtype=float)
+        if cells == "value":
+            a.imshow(vals[:, None], aspect="auto", cmap="RdBu_r", vmin=-scale, vmax=scale)
+        else:
+            a.imshow((1 - (vals - 0.5) / scale)[:, None], aspect="auto", cmap=steps, norm=norm)
+        a.set_xticks([])
+        a.set_yticks([])
+        for sp in a.spines.values():
+            sp.set_visible(False)
+        for i, x in enumerate(vals):
+            if np.isnan(x):
+                a.text(0, i, "n/a", ha="center", va="center", fontsize=FONT["note"], color="0.4")
+            else:
+                dark = cells == "value" and abs(x) > 0.55 * scale
+                a.text(0, i, fmt.format(x), ha="center", va="center", fontsize=FONT["note"], color="w" if dark else "k")
+        for k in range(1, nr):
+            a.axhline(k - 0.5, color="w", lw=0.8)
+        a.set_title(labels[c], fontsize=FONT["note"], pad=2)
+    ax._targets = tab
     return ax

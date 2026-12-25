@@ -76,3 +76,30 @@ def test_plot_reversal_summary_and_fidelity():
     ax = pr.plot_fidelity(fid, ax=plt.subplots()[1], groups=grp)
     assert [x.get_text() for x in ax.get_yticklabels()][-1].startswith("x")        # the group with the higher median is at the top
     plt.close("all")
+
+
+def test_plot_regulator_targets_places_targets_and_columns():
+    rng = np.random.default_rng(1)
+    genes = [f"G{i}" for i in range(400)]
+    ges = pd.Series(rng.normal(size=400), index=genes)
+    rows = []
+    for reg, sign in (("TF1", 1), ("TF2", -1)):                                  # TF1 activated (positive targets up, negative targets down), TF2 inactivated
+        pos, neg = genes[:40] if reg == "TF1" else genes[40:80], genes[80:100] if reg == "TF1" else genes[100:120]
+        ges[pos] += 2.0 * sign
+        ges[neg] -= 2.0 * sign
+        rows += [{"source": reg, "target": t, "mor": 1.0} for t in pos] + [{"source": reg, "target": t, "mor": -1.0} for t in neg]
+    regulon = pd.DataFrame(rows)
+    pas = pd.Series({"TF1": 6.0, "TF2": -5.0, "TF3": 0.5})
+    ax = pr.plot_regulator_targets(ges, pas, regulon)                            # n=7, only TF1 and TF2 have a regulon
+    assert list(ax._targets.index) == ["TF1", "TF2"]                             # sorted by NES: the most activated at the top
+    assert ax._targets.loc["TF1", "n_pos"] == 40 and ax._targets.loc["TF1", "n_neg"] == 20
+    assert ax._targets.loc["TF1", "nes"] == 6.0 and np.isnan(ax._targets.loc["TF1", "score"])       # the regulator's own gene is not in the signature
+    f2, ax2 = plt.subplots(figsize=(3, 2))
+    with pytest.warns(UserWarning, match="without a regulon"):
+        out = pr.plot_regulator_targets(ges, pas, regulon, regulators=["TF2", "TF1", "TFX"], cells="rank", sort="given", ax=ax2)
+    assert out is ax2 and list(ax2._targets.index) == ["TF2", "TF1"]             # TFX has no regulon: left out with a warning
+    with pytest.raises(ValueError):
+        pr.plot_regulator_targets(ges, pas, regulon, cells="bad")
+    with pytest.raises(ValueError):
+        pr.plot_regulator_targets(ges, pas, regulon.rename(columns={"source": "tf"}))
+    plt.close("all")
