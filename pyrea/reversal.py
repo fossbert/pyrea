@@ -243,13 +243,16 @@ def _permutation_p(use: pd.DataFrame, zcol: str, gkeys: Sequence[str], blocks: S
 
 
 def _reversal_core(lib: LincsLibrary, networks: LincsNetworks, module: Module, sel: pd.DataFrame, keycol: str, dose: str, integrate: str, summary: str, weight: Optional[str],
-                   null: str, n_random: int, min_cells: int, regulators, size: int, n_jobs: int, seed: int, extra_group: Sequence[str] = (), order: str = "module", p: str = "empirical", n_perm: int = 100_000) -> tuple:
+                   null: str, n_random: int, min_cells: int, regulators, size: int, n_jobs: int, seed: int, extra_group: Sequence[str] = (), order: str = "module", p: str = "empirical", n_perm: int = 100_000, network_map=None) -> tuple:
     """Shared engine of :func:`reversal_compounds` and :func:`reversal_genes`: module NES per signature, standardisation, integration over the signatures of a group within a cell line, over the cell lines."""
     sel = sel.assign(key=sel[keycol].astype(str))
+    if network_map is not None:                                              # signatures of one network next to each other: every block then needs only its own network
+        net_key = [tuple(network_map.get(c, network_map.get(l, ()))) for c, l in zip(sel["cell"], sel["lineage"])]
+        sel = sel.iloc[sorted(range(len(sel)), key=lambda i: (net_key[i], sel["cell"].iloc[i]))]
     ids_all = list(sel.index)
     parts, acts = [], []
     for a in range(0, len(ids_all), size):
-        act = lib.activity(ids_all[a:a + size], networks, regulators=regulators, n_jobs=n_jobs)
+        act = lib.activity(ids_all[a:a + size], networks, regulators=regulators, n_jobs=n_jobs, network_map=network_map)
         parts.append(module_reversal(act, module, n_random=n_random, seed=seed))
         if order == "activity":
             acts.append(act.astype("float32"))
@@ -316,6 +319,13 @@ def _reversal_core(lib: LincsLibrary, networks: LincsNetworks, module: Module, s
     return tab, bycell, sig
 
 
+def _mapped(sel: pd.DataFrame, network_map) -> pd.DataFrame:
+    """Keep the signatures whose cell line (looked up first) or lineage is in ``network_map``; the others have no network of their own and are left out."""
+    if network_map is None:
+        return sel
+    return sel[sel["cell"].isin(network_map) | sel["lineage"].isin(network_map)]
+
+
 def _check(dose, integrate, weight, null, n_random, order="module", p="empirical"):
     if p not in ("empirical", "permutation"):
         raise ValueError("p must be 'empirical' or 'permutation'")
@@ -337,7 +347,8 @@ def reversal_compounds(lib: LincsLibrary, networks: LincsNetworks, module: Modul
                        lineage: "str | Sequence[str] | None" = None, times: Optional[Sequence[float]] = (24,), min_dose: Optional[float] = None,
                        dose: str = "pool", integrate: str = "stouffer", summary: str = "maxquantile", weight: Optional[str] = None,
                        null: str = "signatures", n_random: int = 1000, min_cells: int = 1, regulators: Optional[Sequence[str]] = None, size: int = 1500, n_jobs: int = 1,
-                       seed: int = 0, qc_pass: bool = True, order: str = "module", p: str = "empirical", n_perm: int = 100_000) -> ReversalResult:
+                       seed: int = 0, qc_pass: bool = True, order: str = "module", p: str = "empirical", n_perm: int = 100_000,
+                       network_map=None) -> ReversalResult:
     """Which compounds invert the module in the chosen cell lines?
 
     For every compound signature the protein activity of all regulators (aREA over the networks) is tested against the module (:func:`module_reversal`); the standardised
@@ -358,13 +369,16 @@ def reversal_compounds(lib: LincsLibrary, networks: LincsNetworks, module: Modul
     the signatures of a compound within the cell line (Stouffer or median, ``weight`` as above; per dose with ``dose="each"``), then tests the module once on this integrated
     profile and standardises against the profiles of the other compounds of the cell line and time (less noise per test; opposite effects of different doses can cancel).
     The module regulators must be regulators of ``networks`` (``module.regulators`` vs ``networks.regulators()``): all regulators of the networks form the ranking (``regulators`` limits it).
+    ``network_map`` (dict cell line or lineage -> network names, see :meth:`~pyrea.LincsLibrary.activity`): every signature is measured with the network(s) of its own cell line; **cell lines
+    that are not in the map are left out** (no network of their own). The cell lines used are in ``meta["cells"]``.
     """
     _check(dose, integrate, weight, null, n_random, order, p)
     sel = lib.signatures("cp", cell=cells, lineage=lineage, times=None if times is None else list(times), min_dose=min_dose, qc_pass=qc_pass)
+    sel = _mapped(sel, network_map)
     if sel.empty:
         raise ValueError("No compound signatures for this selection")
     sel = sel.assign(pid=(sel["pert_id"] if "pert_id" in sel else sel["pert"]).astype(str))
-    tab, bycell, sig = _reversal_core(lib, networks, module, sel, "pid", dose, integrate, summary, weight, null, n_random, min_cells, regulators, size, n_jobs, seed, order=order, p=p, n_perm=n_perm)
+    tab, bycell, sig = _reversal_core(lib, networks, module, sel, "pid", dose, integrate, summary, weight, null, n_random, min_cells, regulators, size, n_jobs, seed, order=order, p=p, n_perm=n_perm, network_map=network_map)
     info = lib.compound_info(tab["key"])
     tab = tab.rename(columns={"key": "pert_id"})
     tab.insert(1, "compound", info["cmap_name"].to_numpy())
@@ -381,18 +395,20 @@ def reversal_compounds(lib: LincsLibrary, networks: LincsNetworks, module: Modul
 def reversal_genes(lib: LincsLibrary, networks: LincsNetworks, module: Module, kinds: Sequence[str] = ("xpr", "oe"), cells: "str | Sequence[str] | None" = None,
                    lineage: "str | Sequence[str] | None" = None, integrate: str = "stouffer", summary: str = "maxquantile", weight: Optional[str] = None,
                    null: str = "signatures", n_random: int = 1000, min_cells: int = 1, regulators: Optional[Sequence[str]] = None, size: int = 1500, n_jobs: int = 1,
-                   seed: int = 0, qc_pass: bool = True, order: str = "module", p: str = "empirical", n_perm: int = 100_000) -> ReversalResult:
+                   seed: int = 0, qc_pass: bool = True, order: str = "module", p: str = "empirical", n_perm: int = 100_000,
+                       network_map=None) -> ReversalResult:
     """Which genetic perturbations invert (``xpr``: knockout) or mimic the module, and which genes mimic it when overexpressed (``oe``)? As :func:`reversal_compounds` for the
     perturbation of a gene: the module NES of every signature is standardised within cell line and kind, the signatures of a gene (constructs, replicates) in a cell line are
     integrated (Stouffer or median), the cell lines summarised (CMap statistic). The table has one row per gene and ``kind``; ``in_module`` flags the genes of the module itself. A **knockout that
     inverts** the module and an **overexpression that mimics** it point at upstream drivers of the state.
 
     ``kinds``: ``"xpr"`` (CRISPR knockout), ``"oe"`` (overexpression), ``"sh"`` (shRNA constructs) and ``"shcgs"`` (shRNA consensus gene signatures; they have no QC code and are not
-    filtered). Do not give ``"sh"`` and ``"shcgs"`` together: the consensus is built from the constructs, a gene would be counted twice."""
+    filtered). Do not give ``"sh"`` and ``"shcgs"`` together: the consensus is built from the constructs, a gene would be counted twice.
+    ``network_map`` as in :func:`reversal_compounds` (cell lines without a network of their own are left out; this holds for ``sh`` and ``shcgs`` as well)."""
     _check("pool", integrate, weight, null, n_random, order, p)
     parts, rows = [], []
     for kind in kinds:
-        s = lib.signatures(kind, cell=cells, lineage=lineage, qc_pass=qc_pass)
+        s = _mapped(lib.signatures(kind, cell=cells, lineage=lineage, qc_pass=qc_pass), network_map)
         if s.empty:
             continue
         parts.append(s.assign(key=s["pert"].astype(str), kind_=s["kind"]))
@@ -400,7 +416,7 @@ def reversal_genes(lib: LincsLibrary, networks: LincsNetworks, module: Module, k
         raise ValueError(f"No signatures of the kinds {list(kinds)} for this selection")
     sel = pd.concat(parts)
     tab, bycell, sig = _reversal_core(lib, networks, module, sel, "key", "pool", integrate, summary, weight, null, n_random, min_cells, regulators, size, n_jobs, seed,
-                                      extra_group=("kind_",), order=order, p=p, n_perm=n_perm)
+                                      extra_group=("kind_",), order=order, p=p, n_perm=n_perm, network_map=network_map)
     tab = tab.rename(columns={"key": "gene", "kind_": "kind"})
     tab["in_module"] = tab["gene"].str.upper().isin([g.upper() for g in module.regulators])
     tab = tab.sort_values("z").reset_index(drop=True)

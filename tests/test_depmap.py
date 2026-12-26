@@ -92,6 +92,13 @@ def test_cell_line_activity_equals_area_and_metaviper():
     assert np.allclose(act.loc[want.index, want.columns], want, atol=1e-8)
     assert np.allclose(pr.cell_line_activity(ex, nets, use=["A"]).loc["R2"], per["A"].loc["R2"])
     assert set(pr.cell_line_activity(ex, nets, per_network=True)) == {"A", "B"}
+    mapped = pr.cell_line_activity(ex, nets, network_map={"ACH-0": ["A"], "ACH-1": ["B"], "ACH-2": ["A", "B"]})   # lines without a network of their own are left out
+    assert list(mapped.columns) == ["ACH-0", "ACH-1", "ACH-2"]
+    assert np.allclose(mapped["ACH-0"].dropna(), pr.cell_line_activity(ex, nets, use=["A"])["ACH-0"].dropna())
+    assert np.allclose(mapped["ACH-1"].dropna(), pr.cell_line_activity(ex, nets, use=["B"])["ACH-1"].dropna())
+    assert np.allclose(mapped["ACH-2"].dropna(), act["ACH-2"].dropna())
+    with pytest.raises(ValueError, match="not used"):
+        pr.cell_line_activity(ex, nets, network_map={"ACH-0": ["Z"]})
     with pytest.raises(ValueError, match="signature"):
         pr.cell_line_activity(ex, nets, signature="x")
     with pytest.raises(ValueError, match="not all in"):

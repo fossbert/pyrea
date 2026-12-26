@@ -62,6 +62,10 @@ act = lib.activity(sig_ids, net, regulators=["ZEB1", "ZCCHC24"])                
 - **Tumour-line-specific analyses.** `use=["BRCA", "STAD"]` restricts the networks, and `network_map={"breast": ["BRCA"], "MCF7": ["BRCA"], "colon": ["COAD"]}` integrates
   only the networks of the cell line (looked up first) or of its lineage (`cellinfo` `cell_lineage`) for each signature; cell lines that are not in the map use all networks.
   The cell lines of a tumour type are selected with `cells=` / `lineage=`.
+  In the activity functions (`activity`, `perturbed_by`, `scan_regulators`, ...) a cell line that is not in the map is integrated over all networks of `use`. In
+  `reversal_genes` and `reversal_compounds` the map is **strict**: `network_map=` measures every signature with the network of its own cell line and **leaves out the cell
+  lines that are not in the map** (no network of their own); `meta["cells"]` lists the lines used. With a map the signatures of one network are processed together,
+  so that each block computes only its own network.
   81 of the 245 cell lines have an unknown lineage in `cellinfo_beta.txt` (patient-derived pools, normal and stem cells, hardly any of them in CCLE/DepMap). `LincsLibrary(..., lineage_map=)` completes
   them: by default `pr.DEFAULT_LINEAGE_MAP` (HEK293T, HPTEC, AALE, 1HAE, HUH751, LHSAR, C42, HME, HMELZ, HAP1, CD34); a mapping of your own overrides it, `{}` switches it off.
 - The NES of **one regulator** is comparable between signatures; NES of different regulators are only roughly comparable (the size of the regulon enters). The analyses
@@ -207,6 +211,9 @@ mod = pr.Module(up=["ZEB1", "ZCCHC24", "SNAI2"], down=[])
 g = pr.reversal_genes(lib, net, mod, kinds=["xpr", "oe"], min_cells=3)                                  # which gene perturbations move the module
 c = pr.reversal_compounds(lib, net, mod, lineage="breast", times=[24], min_cells=2, p="permutation")   # which compounds
 pr.compound_set_enrichment(c.effects(), top=100, direction="up")
+# every cell line with the network of its tumour type, lines without a network left out
+nm = {"A549": ["LUAD"], "MCF7": ["BRCA"], "HT29": ["COAD"]}
+g = pr.reversal_genes(lib, net, mod, kinds=["xpr"], network_map=nm)
 ```
 
 ## The compound signatures as matrices: `compound_matrix`

@@ -35,6 +35,11 @@ aREA NES (identical to `viper`, see `pyrea.area_nes`) of every network, integrat
 expression relative to the other cell lines **of the matrix** (`signature="mad"`): decide with the selection of the cell lines against which cohort activity is measured
 (all lines: pan-line; one lineage: within-lineage). The result goes directly into `pr.activity_specificity` etc.; lineage as covariate: `pd.get_dummies(lineage)`.
 
+**One network per tumour type: `network_map`.** `pr.cell_line_activity(expr, nets, network_map={"ACH-000001": ["STAD"], "ACH-000002": ["BRCA"]})` measures every cell line with
+the network(s) of its own tumour type only (`ModelID` -> network names, subset of `use`); **cell lines that are not in the map are left out** of the result (they have no
+network of their own), and only the lines of the map are computed. The signature (`"mad"`) is still taken against all lines of `expr`: select them beforehand to change the
+reference. A `ValueError` names networks in the map that are not among the networks used.
+
 ## Genomic features and activity: `activity_associations`
 
 ```python

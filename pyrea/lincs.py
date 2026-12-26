@@ -560,11 +560,13 @@ class LincsLibrary:
         def work(block_ids, Xb):
             t1, t2 = rank_transform(Xb)
             arr = np.full((len(use), len(regs), len(block_ids)), np.nan)
-            for k, n in enumerate(use):
-                for r, comp in sel[n].items():
-                    arr[k, pos[r], :] = _nes_of(t1, t2, *comp)
             js = np.array([col[b] for b in block_ids])
             allowed = None if allowed_all is None else allowed_all[:, js]
+            for k, n in enumerate(use):
+                if allowed is not None and not allowed[k].any():         # no signature of this block uses the network (a map: blocks of one tumour type compute only its network)
+                    continue
+                for r, comp in sel[n].items():
+                    arr[k, pos[r], :] = _nes_of(t1, t2, *comp)
             return js, arr, metaviper(arr, mvws=mvws, allowed=allowed)
 
         def store(res):

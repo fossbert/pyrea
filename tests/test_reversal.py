@@ -126,6 +126,19 @@ def test_reversal_genes_knockouts_invert_and_overexpression_mimics(world):
         pr.reversal_genes(lib, net, mod, cells=["nope"])
 
 
+def test_reversal_with_network_map_leaves_out_cell_lines_without_a_network(world):
+    lib, net, *_ = world
+    mod = pr.Module(up=["T0"], down=["T1"])
+    name = net.names[0]
+    some = {c: [name] for c in CELLS[:2]}                                       # only two cell lines have a network of their own
+    g = pr.reversal_genes(lib, net, mod, kinds=["xpr"], n_random=0, network_map=some)
+    assert set(g.by_cell["cell"]) == set(CELLS[:2]) and g.meta["cells"] == sorted(CELLS[:2])
+    c = pr.reversal_compounds(lib, net, mod, n_random=0, network_map=some)
+    assert set(c.by_cell["cell"]) <= set(CELLS[:2])
+    with pytest.raises(ValueError, match="No signatures"):
+        pr.reversal_genes(lib, net, mod, kinds=["xpr"], n_random=0, network_map={"nope": [name]})
+
+
 def test_make_module_scales_lists_of_different_width():
     rng = np.random.default_rng(1)
     regs = [f"R{i}" for i in range(400)]

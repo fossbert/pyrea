@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import warnings
 from pathlib import Path
-from typing import Iterable, Optional, Sequence, Union
+from typing import Iterable, Mapping, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -227,7 +227,8 @@ def match_lincs_models(cellinfo: "pd.DataFrame | str | Path", models: "pd.DataFr
 
 
 def cell_line_activity(expression: pd.DataFrame, networks, regulators: Optional[Sequence[str]] = None, use: Optional[Sequence[str]] = None,
-                       mvws: float = 1.0, signature: str = "mad", block: int = 400, per_network: bool = False) -> pd.DataFrame:
+                       mvws: float = 1.0, signature: str = "mad", block: int = 400, per_network: bool = False,
+                       network_map: Optional[Mapping[str, Sequence[str]]] = None) -> pd.DataFrame:
     """Regulator activity (aREA / VIPER NES) of every cell line, integrated over several networks like metaVIPER (:func:`pyrea.metaviper`).
 
     Parameters
@@ -250,6 +251,9 @@ def cell_line_activity(expression: pd.DataFrame, networks, regulators: Optional[
         Cell lines per block (memory).
     per_network : bool
         Return a dict network -> DataFrame instead of the integrated one.
+    network_map : dict, optional
+        ``cell line -> network names``: every cell line is measured with the network(s) of its own tumour type only; **cell lines that are not in the map are left out** of the
+        result (they have no network of their own). The signature (``"mad"``) is still taken against all cell lines of ``expression`` (select them beforehand to change that).
 
     Returns
     -------
@@ -279,7 +283,7 @@ def cell_line_activity(expression: pd.DataFrame, networks, regulators: Optional[
     n_s = X.shape[1]
     out = np.full((len(regs), n_s), np.nan)
     per = {n: np.full((len(regs), n_s), np.nan) for n in use} if per_network else None
-    for a in range(0, n_s, block):
+    for a in range(0, n_s if network_map is None else 0, block):                   # (with a network_map the blocks are computed below)
         t1, t2 = rank_transform(X[:, a:a + block])
         arr = np.full((len(use), len(regs), t1.shape[1]), np.nan)
         for k, n in enumerate(use):
@@ -290,6 +294,28 @@ def cell_line_activity(expression: pd.DataFrame, networks, regulators: Optional[
             for k, n in enumerate(use):
                 per[n][:, a:a + block] = arr[k]
     cols = list(expression.columns)
+    if network_map is not None:
+        unknown = sorted({n for v in network_map.values() for n in v} - set(use))
+        if unknown:
+            raise ValueError(f"network_map names networks that are not used: {unknown}; used: {use}")
+        keep = [j for j, c in enumerate(cols) if c in network_map]
+        allowed = np.zeros((len(use), n_s), dtype=bool)
+        for j in keep:
+            allowed[:, j] = [n in set(network_map[cols[j]]) for n in use]
+        Xk, allowed = X[:, keep], allowed[:, keep]                       # only the lines with a network are computed
+        n_k = len(keep)
+        arr_all = np.full((len(use), len(regs), n_k), np.nan)
+        for a in range(0, n_k, block):
+            t1, t2 = rank_transform(Xk[:, a:a + block])
+            for k, n in enumerate(use):
+                if not allowed[k, a:a + block].any():
+                    continue
+                for r, comp in sel[n].items():
+                    arr_all[k, pos[r], a:a + block] = _nes_of(t1, t2, *comp)
+        keep_cols = [cols[j] for j in keep]
+        if per_network:
+            return {n: pd.DataFrame(arr_all[k], index=regs, columns=keep_cols) for k, n in enumerate(use)}
+        return pd.DataFrame(metaviper(arr_all, mvws=mvws, allowed=allowed), index=regs, columns=keep_cols)
     if per_network:
         return {n: pd.DataFrame(v, index=regs, columns=cols) for n, v in per.items()}
     return pd.DataFrame(out, index=regs, columns=cols)
